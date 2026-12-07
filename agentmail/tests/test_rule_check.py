@@ -174,6 +174,36 @@ class RuleCheck(unittest.TestCase):
         result = self.run_check()
         self.assertIn("VIOLATION r19/46 claude-code: today's local model catalogue returned 0 model ids", result.stdout)
 
+    def test_parse_time_accepts_epoch_seconds_and_milliseconds(self):
+        expected = dt.datetime(2026, 12, 7, 7, 34, 25, 293000, tzinfo=dt.timezone.utc)
+        self.assertEqual(rule_check.parse_time(1796628865.293), expected)
+        self.assertEqual(rule_check.parse_time(1796628865293), expected)
+        self.assertEqual(rule_check.parse_time("1796628865293"), expected)
+
+    def test_claude_catalogue_uses_fresh_stale_at_across_calendar_day(self):
+        self.write_roster({"worker": {"role": "child", "model": "model-a", "runtime": "claude-code", "lead": "lead"}})
+        cache_data = json.loads((FIXTURES / "claude-model-catalog.json").read_text())
+        # fetchedAt predates this simulated local day. A future staleAt remains
+        # authoritative, matching Claude's own cache freshness contract.
+        self.env["RULE_CHECK_NOW"] = "2026-12-08T00:30:00+00:00"
+        cache_data["staleAt"] = int(dt.datetime(2026, 12, 8, 1, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        cache = self.root / "claude-catalog.json"
+        cache.write_text(json.dumps(cache_data))
+        self.env["CLAUDE_MODEL_CATALOG_GLOB"] = str(cache)
+        result = self.run_check()
+        self.assertNotIn("local claude-code catalogue is missing or not from today", result.stdout)
+        self.assertNotIn("today's local model catalogue returned 0 model ids", result.stdout)
+
+    def test_claude_catalogue_stale_at_expiry_is_a_violation(self):
+        self.write_roster({"worker": {"role": "child", "model": "model-a", "runtime": "claude-code", "lead": "lead"}})
+        cache_data = json.loads((FIXTURES / "claude-model-catalog.json").read_text())
+        cache_data["staleAt"] = int(self.now.timestamp() * 1000) - 1
+        cache = self.root / "claude-catalog.json"
+        cache.write_text(json.dumps(cache_data))
+        self.env["CLAUDE_MODEL_CATALOG_GLOB"] = str(cache)
+        result = self.run_check()
+        self.assertIn("VIOLATION r19/46 worker: local claude-code catalogue is missing or not from today", result.stdout)
+
     def test_site_mail_root_overlay_wins_over_worktree_overlay(self):
         path = rule_check.find_helper_log(self.mail, self.repo)
         self.assertEqual(path, self.helper_log)

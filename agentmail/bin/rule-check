@@ -203,11 +203,21 @@ def done_mail(root: Path, seat: str, lead: str):
 
 def parse_time(value, fallback=None):
     try:
+        try:
+            stamp = float(value)
+        except (TypeError, ValueError):
+            stamp = None
+        if stamp is not None:
+            # Claude's cache uses epoch milliseconds; other callers may provide
+            # conventional epoch seconds.
+            if abs(stamp) >= 100_000_000_000:
+                stamp /= 1000
+            return dt.datetime.fromtimestamp(stamp, tz=dt.timezone.utc)
         stamp = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
         if stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=dt.timezone.utc)
         return stamp
-    except (AttributeError, ValueError):
+    except (AttributeError, OverflowError, OSError, ValueError):
         return fallback
 
 
@@ -362,23 +372,27 @@ def load_catalogue(runtime: str, entry: dict):
         files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
         path = Path(files[0]) if files else None
     else:
-        return set(), None
+        return set(), None, None
     data = read_json(path) if path else None
     if not isinstance(data, dict):
-        return set(), None
+        return set(), None, None
     if runtime == "codex-cli":
         ids = {str(m.get("slug")) for m in data.get("models", []) if isinstance(m, dict) and m.get("slug")}
         fetched = data.get("fetched_at")
+        stale = None
     else:
         models = data.get("catalog", {}).get("config", {}).get("models", [])
         ids = {str(m.get("id")) for m in models if isinstance(m, dict) and m.get("id")}
         fetched = data.get("fetchedAt")
-        try:
-            if data.get("staleAt") and current_time().timestamp() * 1000 > float(data["staleAt"]):
-                fetched = None
-        except (TypeError, ValueError):
-            fetched = None
-    return ids, fetched
+        stale_at = data.get("staleAt")
+        if stale_at is None:
+            stale = None
+        else:
+            try:
+                stale = current_time().timestamp() * 1000 > float(stale_at)
+            except (TypeError, ValueError):
+                stale = True
+    return ids, fetched, stale
 
 
 def check_documents(repo: Path, seat: str, data: dict, outcome: str, violations, warnings):
@@ -522,15 +536,20 @@ def audit(args):
             continue
         runtime_seats = [seat for seat in runners if roster.get(seat, {}).get("runtime") == runtime]
         catalogues = {seat: load_catalogue(runtime, roster.get(seat, {})) for seat in runtime_seats}
-        if not any(ids for ids, _ in catalogues.values()):
+        if not any(ids for ids, _, _ in catalogues.values()):
             violations.append(("19/46", runtime, "today's local model catalogue returned 0 model ids", "refresh this runtime's local model catalogue and rerun rule-check"))
             continue
-        for seat, (ids, fetched) in catalogues.items():
+        for seat, (ids, fetched, stale) in catalogues.items():
             if not ids:
                 violations.append(("19/46", seat, f"{runtime} catalogue returned 0 model ids for this seat's account", "refresh the runtime catalogue for this account"))
                 continue
-            fresh = parse_time(str(fetched))
-            if not fresh or fresh.date() != now.astimezone().date():
+            fresh = parse_time(fetched)
+            # Claude's own expiry is authoritative when present. Comparing
+            # fetchedAt to the local calendar date can mark a valid cache stale
+            # just after midnight, especially when fetchedAt is epoch ms.
+            catalogue_stale = stale if runtime == "claude-code" and stale is not None else (
+                not fresh or fresh.date() != now.astimezone().date())
+            if catalogue_stale:
                 violations.append(("19/46", seat, f"local {runtime} catalogue is missing or not from today", "refresh the runtime catalogue and rerun rule-check"))
             entry = roster.get(seat, {})
             if entry.get("model") and entry["model"] not in ids:
