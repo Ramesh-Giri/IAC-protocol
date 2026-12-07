@@ -1,6 +1,6 @@
 # Second review of the 14 unmerged branches
 
-Task `branchmerge-1207`, branch `consolidate/useful-1207`, base `main` at `793ace8`.
+Task `branchmerge-1207`, branch `consolidate/useful-1207`, base `main` at `b363746` (started at `793ace8`, rebased when main moved).
 This review was derived independently of the first one, then compared with it.
 Nothing was merged, pushed or deleted.
 
@@ -34,11 +34,11 @@ Only `gnhf/objective-fully-impl-583f49` and `research/layaroute-0926` hold work 
 | 11 | Interactive diagrams | `gnhf/objective-implement-d67118` `3909d12` | ON MAIN | Identical tree | `af6bd96` | no |
 | 12 | Catalogue check, model guard, decision log | `research/modelpick-0927` `d45dc1c` | ON MAIN | Merged | `b5415a7` | no |
 | 13 | Private model-selection data and site originals | `research/modelpick-0927`, cleanup commit | USEFUL (private) | Main says they are under `local/site-originals/`, but the main checkout had no such folder; the only copy was in one leased worktree | Copied to ignored `local/site-originals/` | **yes** |
-| 14 | Classifier routing study: findings, data, scripts | `research/layaroute-0926` `a8a9ba9` | USEFUL | Main has none of its measurements; active routing work needs the baseline | `ebf1c83` (generic lessons), ignored `local/laya/study-0926/` (data) | **yes**: it is not superseded by the guard |
+| 14 | Classifier routing study: findings, data, scripts | `research/layaroute-0926` `a8a9ba9` | USEFUL | Main has none of its measurements; active routing work needs the baseline | `2fcc12b` (generic lessons), ignored `local/laya/study-0926/` (data) | **yes**: it is not superseded by the guard |
 | 15 | Published copy of the same study | `origin/research/layaroute-0926` `af39489` | NOT BROUGHT | Same study with partly replaced names; the local copy is the better source | Archived | no |
-| 16 | Unreadable inbox reported as empty | overnight run, iterations 88 and 92 | USEFUL | The defect class the run stopped on still existed in `mail-check`, `mail-read`, `mail-watch` and `mail-bridge` | `f518d8b` | **yes** |
-| 17 | Watcher that does not wake for bare acks | overnight run `b0349a0` | USEFUL, default off | Saves a model wake per routine ack; main's watcher wakes for every message | `5a9bfe4` | **yes** |
-| 18 | Tool-stack installer | overnight run `fe69fc3`, `2eeda81` | USEFUL, default off | `bin/iac-bootstrap` only clones projects; `agent-tooling.md` still said an installer was planned | `6080c4e` | **yes**: it was not on main |
+| 16 | Unreadable inbox reported as empty | overnight run, iterations 88 and 92 | USEFUL | The defect class the run stopped on still existed in `mail-check`, `mail-read`, `mail-watch` and `mail-bridge` | `4d9d680` | **yes** |
+| 17 | Watcher that does not wake for bare acks | overnight run `b0349a0` | USEFUL, default off | Saves a model wake per routine ack; main's watcher wakes for every message | `815352c` | **yes** |
+| 18 | Tool-stack installer | overnight run `fe69fc3`, `2eeda81` | USEFUL, default off | `bin/iac-bootstrap` only clones projects; `agent-tooling.md` still said an installer was planned | `c23ffd0` | **yes**: it was not on main |
 | 19 | Turn-end Stop hook | `768bf90` | NOT BROUGHT | Claude-only hook that blocks a seat from ending its turn and needs settings changes; `fleet-guard` already reports idle seats and unread mail | | no |
 | 20 | Worktree isolation check and lease lifecycle | `d8c4da1`, `118ee51` | NOT BROUGHT | Only used by the headless runner in item 21; seats lease worktrees themselves | | no |
 | 21 | Headless pooled-task runner and its preflight | `85996b8` onwards | NOT BROUGHT | Runs workers out of sight, against the visible-seat rule | | no |
@@ -47,20 +47,20 @@ Only `gnhf/objective-fully-impl-583f49` and `research/layaroute-0926` hold work 
 | 24 | Delivery gate (validate, pull request, merge proof) | `138e92c` to `b76d987` | NOT BROUGHT | Depends on item 21 and on a pull-request flow the operator does not use | | Reason differs |
 | 25 | Run progress log and docs for the above | `IAC_INTEGRATION_PROGRESS.md`, `DELIVERY.md` | NOT BROUGHT | Describes code that was not brought | | no |
 
-One further commit is not from a branch: `35aaaaa` fixes an intermittent macOS failure on main that the test runs here hit.
+Two further commits are not from a branch and fix intermittent failures already on main that the test runs here hit: `974f3a7` (macOS process-group signal) and `8766d62` (test reading stdin).
 
 ## The preflight the overnight run stopped on
 
 Iteration 92 was terminated while fixing two false successes, and that fix was never committed.
 The preflight belongs to the headless runner (item 21), which was not brought, so that path does not exist here.
-The first false success (an unlistable mail folder passing as empty) did exist in the current mail tools and is fixed in `f518d8b`.
+The first false success (an unlistable mail folder passing as empty) did exist in the current mail tools and is fixed in `4d9d680`.
 The second (superseding mail escaping a task scan) has no counterpart, because the current tools do not select tasks.
 A later eight-iteration run built on the branch and recorded a green suite; no result is recorded for the final test-pruning commit `ff53fe6`.
 
 ## Test evidence
 
-- `python3 -B -m unittest discover -s agentmail/tests`: 228 tests on `5a9bfe4`, 6 of 7 runs passed.
-  The first run had 1 error whose name was not captured; 6 later runs were clean.
+- `python3 -B -m unittest discover -s agentmail/tests`: 244 tests on `8766d62`, 3 of 3 runs passed.
+  Before the rebase, 2 of 8 runs had one error, traced to a test on main that let `git hash-object --stdin` read the runner's own stdin; fixed in `8766d62`.
 - `agentmail/bin/agentmail-launch --self-check`: passed, with the expected warning that this worktree has no site model policy.
 - `agentmail/bin/public-scan`: clean, including the private denylist.
 - The inbox test was seen failing before the fix.
