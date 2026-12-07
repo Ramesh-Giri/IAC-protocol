@@ -617,3 +617,7 @@ A seat that refuses, stalls or waits on a prompt is fixed (find the cause: launc
 Codex seats without a persistent watcher are woken with `seat-nudge <pane> <message>` after each mail.
 After any launch, regrid, closure or relaunch, exactly one terminal tab shows the seats grid and no agent-created idle shell tab, stray pane or orphan watcher remains; identify each by tty, pane id or pid and remove only those.
 The human never closes agent-created tabs, panes, windows or watchers.
+
+## 70. Run the live rule auditor before reporting
+
+Main agents run `agentmail/bin/rule-check` at the end of every turn and before reporting to the operator; every `VIOLATION` is fixed or reported.

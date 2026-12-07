@@ -1,0 +1,12 @@
+{
+  "fetchedAt": 1796628865293,
+  "staleAt": 1796632465293,
+  "catalog": {
+    "config": {
+      "models": [
+        { "id": "model-a", "displayName": "Model A" },
+        { "id": "model-b", "displayName": "Model B" }
+      ]
+    }
+  }
+}

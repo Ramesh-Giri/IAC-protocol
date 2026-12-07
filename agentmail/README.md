@@ -166,6 +166,12 @@ Read the [skills index](skills/README.md) for six original repository-local work
 - [test-value-audit](skills/test-value-audit/SKILL.md): report-only test analysis and isolated base controls.
 - [flutter-a11y-audit](skills/flutter-a11y-audit/SKILL.md): Flutter accessibility within the Material 3 gate.
 
+## Live fleet compliance check
+
+Run `agentmail/bin/rule-check [-d MAIL_ROOT] [--lead SEAT] [--grace MINUTES] [--json]` to audit visible tmux seats, live runners and watchers, helper-log state, seat closure, change evidence, and today's local model catalogues. It is offline and read-only; it exits 1 for violations and prints `rule-check: clean` when clear. A missing local helper-log setting is reported as a notice and skips those checks.
+
+Configure the site helper log in the ignored `local/fleet.json` overlay with a `helper_log` path. For example: `{"helper_log":"../fleet/HELPERS.md"}`. Relative paths are resolved from the overlay directory; keep this machine-specific setting out of tracked files.
+
 Task briefs can link directly to these files; no third-party install or global registration is needed.
 The index records source credit, inspected revisions/licenses, risks and shared seat boundaries.
 Skills do not expand roster delegation or authorize scheduling, cloud operations, publishing or deployment.
