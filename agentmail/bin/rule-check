@@ -132,12 +132,33 @@ def pane_records(lines):
 
 def read_tmux(approved):
     session, window = approved.split(":", 1)
+    fixture = os.environ.get("RULE_CHECK_TMUX_FIXTURE_DIR")
+    if fixture:
+        base = Path(fixture)
+        def read(name):
+            try:
+                return (base / name).read_text(encoding="utf-8")
+            except OSError:
+                return ""
+        target_id = read("tmux-target.txt").strip() or "@1"
+        return (read("tmux-windows.txt").splitlines(), read("tmux-clients.txt").splitlines(),
+                target_id, pane_records(read("tmux-panes.txt").splitlines()))
     windows = run("tmux", "list-windows", "-a", "-F", "#{session_name}\t#{window_name}")
     clients = run("tmux", "list-clients", "-t", session, "-F", "#{client_tty}\t#{window_id}")
     target_id = run("tmux", "display-message", "-p", "-t", approved, "#{window_id}").strip()
     panes = run("tmux", "list-panes", "-a", "-F",
                 "#{pane_id}\t#{session_name}\t#{window_name}\t#{@seat}\t#{pane_title}")
     return windows.splitlines(), clients.splitlines(), target_id, pane_records(panes.splitlines())
+
+
+def capture_screen(pane: str) -> str:
+    fixture = os.environ.get("RULE_CHECK_TMUX_FIXTURE_DIR")
+    if fixture:
+        try:
+            return (Path(fixture) / "tmux-screen.txt").read_text(encoding="utf-8")
+        except OSError:
+            return ""
+    return run("tmux", "capture-pane", "-p", "-t", pane, timeout=0.35)
 
 
 def parse_mail(path: Path):
@@ -208,8 +229,11 @@ def close_map(roster, events):
 
 
 def find_helper_log(root: Path, repo: Path):
-    config_paths = [repo / "local" / "fleet.json", repo / "agentmail" / "local" / "fleet.json",
-                    root / "local" / "fleet.json"]
+    # The mail root identifies the active site even when this script runs from
+    # an isolated checkout. Prefer its ignored site overlay over checkout-local
+    # settings that may belong to another workspace.
+    config_paths = [root.parent / "local" / "fleet.json", repo / "local" / "fleet.json",
+                    repo / "agentmail" / "local" / "fleet.json", root / "local" / "fleet.json"]
     override = os.environ.get("IAC_FLEET_CONFIG")
     if override:
         config_paths.insert(0, Path(override).expanduser())
@@ -377,7 +401,7 @@ def audit(args):
         if not is_approved and seat in roster_seats and (selected is None or seat in selected):
             violations.append(("30/69", seat, f"seat pane {pane['pane']} is outside {approved}", "move the pane into the single approved seats grid"))
         if is_approved and seat and (selected is None or seat in selected):
-            screen = run("tmux", "capture-pane", "-p", "-t", pane["pane"], timeout=0.35)
+            screen = capture_screen(pane["pane"])
             if startup_prompt(screen):
                 violations.append(("68", seat, "startup prompt reached the human", "fix the shared launcher or seat configuration, then relaunch through the approved path"))
     # Treat panes without any stable @seat as stray in the approved grid.

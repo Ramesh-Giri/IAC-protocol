@@ -1,16 +1,23 @@
 """Offline behavior tests for the read-only live fleet auditor."""
 import datetime as dt
+from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import io
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 BASE = Path(__file__).resolve().parents[1]
 SCRIPT = BASE / "bin" / "rule-check"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "rule_check"
+SPEC = importlib.util.spec_from_loader("rule_check", SourceFileLoader("rule_check", str(SCRIPT)))
+rule_check = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(rule_check)
 
 
 class RuleCheck(unittest.TestCase):
@@ -22,35 +29,25 @@ class RuleCheck(unittest.TestCase):
         self.mail.mkdir()
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.fakebin = self.root / "bin"
-        self.fakebin.mkdir()
         self.write_fixtures()
-        self.make_tool("tmux", """#!/bin/sh
-case "$1" in
-  list-windows) cat "$FIXTURE_DIR/tmux-windows.txt" ;;
-  list-clients) cat "$FIXTURE_DIR/tmux-clients.txt" ;;
-  display-message) printf '@1\\n' ;;
-  list-panes) cat "$FIXTURE_DIR/tmux-panes.txt" ;;
-  capture-pane) cat "$FIXTURE_DIR/tmux-screen.txt" ;;
-  *) exit 1 ;;
-esac
-""")
         self.agent = self.mail / "worker"
         for box in ("new", "cur"):
             (self.agent / box).mkdir(parents=True)
         self.write_roster({"worker": {"role": "child", "model": "model-a", "runtime": "codex-cli",
                                        "task_id": "task-x", "branch": "feature/x", "lead": "lead"}})
         (self.repo / "local").mkdir()
+        (self.root / "local").mkdir()
         self.helper_log = self.root / "helpers.json"
-        (self.repo / "local" / "fleet.json").write_text(json.dumps({"helper_log": str(self.helper_log)}))
+        (self.root / "local" / "fleet.json").write_text(json.dumps({"helper_log": str(self.helper_log)}))
+        (self.repo / "local" / "fleet.json").write_text(json.dumps({"helper_log": str(self.root / "wrong-helpers.json")}))
         self.helper_log.write_text(json.dumps([{"seat": "worker", "lead": "lead", "state": "Running"}]))
         self.now = dt.datetime.now(dt.timezone.utc)
         stamp = self.now.astimezone().isoformat()
         self.codex = self.root / "models.json"
         self.codex.write_text(json.dumps({"fetched_at": stamp, "models": [{"slug": "model-a"}]}))
-        self.env = {"PATH": str(self.fakebin) + os.pathsep + os.environ.get("PATH", ""),
-                    "FIXTURE_DIR": str(FIXTURES), "RULE_CHECK_REPO": str(self.repo),
+        self.env = {"RULE_CHECK_REPO": str(self.repo),
                     "RULE_CHECK_PS_FILE": str(self.fixture_dir / "ps-live.txt"),
+                    "RULE_CHECK_TMUX_FIXTURE_DIR": str(self.fixture_dir),
                     "CODEX_MODELS_CACHE": str(self.codex),
                     "CLAUDE_MODEL_CATALOG_GLOB": str(self.root / "none"),
                     "RULE_CHECK_NOW": self.now.isoformat()}
@@ -65,11 +62,6 @@ esac
             (self.env_fixture / name).write_text(content)
         self.fixture_dir = self.env_fixture
 
-    def make_tool(self, name, body):
-        path = self.fakebin / name
-        path.write_text(body)
-        path.chmod(0o755)
-
     def write_roster(self, agents):
         owner = self.mail / "lead"
         (owner / "cur").mkdir(parents=True, exist_ok=True)
@@ -80,13 +72,21 @@ esac
         (self.fixture_dir / name).write_text(text)
 
     def run_check(self, *args, lead="lead"):
-        command = [sys.executable, str(SCRIPT), "-d", str(self.mail)]
+        command = ["-d", str(self.mail)]
         if lead:
             command.extend(("--lead", lead))
         command.extend(args)
-        return subprocess.run(command, env=dict(self.env, FIXTURE_DIR=str(self.fixture_dir),
-                                                 RULE_CHECK_PS_FILE=str(self.fixture_dir / "ps-live.txt")),
-                              capture_output=True, text=True, timeout=5)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        original_run = rule_check.run
+        def fake_run(*argv, **kwargs):
+            # Merged-document fixtures do not need to shell out to a real Git repo.
+            if argv and argv[0] == "git":
+                return ""
+            return original_run(*argv, **kwargs)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(rule_check, "run", side_effect=fake_run), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = rule_check.main(command)
+        return SimpleNamespace(returncode=code, stdout=stdout.getvalue(), stderr=stderr.getvalue())
 
     def test_clean_live_helper_is_fast_and_read_only(self):
         before = self.helper_log.read_bytes()
@@ -134,6 +134,12 @@ esac
         result = self.run_check(lead=None)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("ORPHAN-WATCH main-seat", result.stdout)
+
+    def test_site_mail_root_overlay_wins_over_worktree_overlay(self):
+        path = rule_check.find_helper_log(self.mail, self.repo)
+        self.assertEqual(path, self.helper_log)
+        rows = rule_check.helper_rows(path)
+        self.assertEqual(rows[0]["seat"], "worker")
 
     def test_helper_log_and_stale_running_row(self):
         self.set_fixture("ps-live.txt", "")
