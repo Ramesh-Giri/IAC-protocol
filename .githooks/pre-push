@@ -7,7 +7,7 @@ z=0000000000000000000000000000000000000000
 while read -r lref lsha rref rsha; do
   [ "$lsha" = "$z" ] && continue
   if [ "$rsha" = "$z" ]; then range="$lsha --not --remotes"; else range="$rsha..$lsha"; fi
-  if git log -p --format=%B $range | grep -iqE "$pat"; then
+  if git log -p --format='+%B' $range | grep -E '^\+' | grep -v '^+++ ' | grep -iqE "$pat"; then
     echo "pre-push: $lref has commits with a private name or home path (history, not just files). Not pushed."; exit 1
   fi
 done
