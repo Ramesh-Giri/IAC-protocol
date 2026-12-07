@@ -24,6 +24,7 @@
 !/docs/changes/
 /docs/changes/*
 !/docs/changes/iac-public-content.md
+!/docs/changes/BRANCHES-SECOND-REVIEW-1207.md
 !/LICENSE
 !/agentmail/
 !/.github/
