@@ -609,6 +609,8 @@ Verify launch: the expected terminal client is attached to the helper's visible 
 
 The lead reads the helper's actual changes and independently reruns the required checks before accepting completion. A helper's DONE message is a report, not evidence. Do not ask the human process questions this rule answers; escalate only genuine product decisions or actions reserved for the human.
 
+Check the result of every worktree or lease request: an empty path, a failed lease or a full pool is a hard stop that is reported to the lead, never a fallback to the current directory. A main checkout is never a scratch area for trial merges or test runs.
+
 ## 69. Close finished seats and leftover terminals in the same turn
 
 When a seat reports DONE, the lead reviews it in the same turn: it reads the actual changes and reruns the FULL required suite, not only the seat's focused tests.
