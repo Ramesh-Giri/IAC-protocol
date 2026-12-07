@@ -135,6 +135,45 @@ class RuleCheck(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("ORPHAN-WATCH main-seat", result.stdout)
 
+    def test_helper_log_markdown_seat_suffix_and_lead_watcher(self):
+        self.write_roster({"worker": {"role": "child", "model": "model-a", "runtime": "codex-cli"},
+                           "main-seat": {"role": "child", "model": "model-b", "runtime": "claude-code"}})
+        self.helper_log.write_text((FIXTURES / "helpers-markdown.md").read_text())
+        self.set_fixture("ps-live.txt", "101 agentmail-run --seat worker\n102 mail-watch main-seat\n")
+        result = self.run_check(lead=None)
+        self.assertNotIn("live helper has no Running row", result.stdout)
+        self.assertNotIn("ORPHAN-WATCH main-seat", result.stdout)
+        rows = rule_check.helper_rows(self.helper_log)
+        self.assertEqual(rows[0]["seat"], "worker")
+
+    def test_roster_parent_of_child_watcher_is_not_orphan(self):
+        self.write_roster({"worker": {"role": "child"},
+                           "main-seat": {"role": "child", "children": ["worker"]}})
+        self.helper_log.write_text("[]")
+        self.set_fixture("ps-live.txt", "37093 mail-watch main-seat\n")
+        self.set_fixture("tmux-panes.txt", "")
+        result = self.run_check(lead=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_closed_child_watcher_remains_an_orphan_finding(self):
+        self.write_roster({"worker": {"role": "child", "model": "model-a", "runtime": "codex-cli",
+                                       "status": "closed", "outcome": "not_integrated"}})
+        self.helper_log.write_text("[]")
+        self.set_fixture("ps-live.txt", "37093 mail-watch worker\n")
+        self.set_fixture("tmux-panes.txt", "")
+        result = self.run_check(lead=None)
+        self.assertIn("VIOLATION r30 worker: ORPHAN-WATCH", result.stdout)
+        self.assertIn("seat-close exists but watcher is still alive", result.stdout)
+
+    def test_empty_claude_catalogue_is_still_a_violation(self):
+        self.write_roster({"worker": {"role": "child", "model": "model-a", "runtime": "claude-code", "lead": "lead"}})
+        cache = self.root / "claude-catalog.json"
+        cache.write_text(json.dumps({"fetchedAt": self.now.isoformat(),
+                                     "catalog": {"config": {"models": []}}}))
+        self.env["CLAUDE_MODEL_CATALOG_GLOB"] = str(cache)
+        result = self.run_check()
+        self.assertIn("VIOLATION r19/46 claude-code: today's local model catalogue returned 0 model ids", result.stdout)
+
     def test_site_mail_root_overlay_wins_over_worktree_overlay(self):
         path = rule_check.find_helper_log(self.mail, self.repo)
         self.assertEqual(path, self.helper_log)

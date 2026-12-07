@@ -256,13 +256,46 @@ def helper_rows(path: Path | None):
         return []
     if not raw.strip():
         return []
+    def normalize(rows):
+        result = []
+        for source in rows:
+            row = {re.sub(r"\s+", " ", str(key).strip().lower()): value for key, value in source.items()}
+            seat = row.get("seat") or row.get("seat_id") or row.get("helper seat") or row.get("helper")
+            lead = row.get("lead") or row.get("lead seat")
+            if seat is not None:
+                seat = str(seat).strip().strip("`").split("(", 1)[0].strip().split()
+                row["seat"] = seat[0] if seat else ""
+            if lead is not None:
+                row["lead"] = str(lead).strip().strip("`")
+            if "state" in row:
+                row["state"] = str(row["state"]).strip().strip("`")
+            result.append(row)
+        return result
+
+    # Site helper logs are Markdown tables. Normalize their display columns
+    # (including the tmux window appended to the helper seat) to the same row
+    # shape accepted from JSON and CSV overlays.
+    table = [line.strip() for line in raw.splitlines() if line.strip().startswith("|")]
+    if len(table) >= 2:
+        def cells(line):
+            return [cell.strip() for cell in line.strip().strip("|").split("|")]
+        headers = cells(table[0])
+        data_rows = []
+        for line in table[1:]:
+            values = cells(line)
+            if values and all(re.fullmatch(r":?-{3,}:?", value.replace(" ", "")) for value in values):
+                continue
+            if len(values) == len(headers):
+                data_rows.append(dict(zip(headers, values)))
+        if data_rows:
+            return normalize(data_rows)
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, list):
-            return [row for row in parsed if isinstance(row, dict)]
+            return normalize([row for row in parsed if isinstance(row, dict)])
         if isinstance(parsed, dict):
             rows = parsed.get("helpers", parsed.get("entries", []))
-            return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            return normalize([row for row in rows if isinstance(row, dict)]) if isinstance(rows, list) else []
     except ValueError:
         jsonl = []
         try:
@@ -272,11 +305,11 @@ def helper_rows(path: Path | None):
                     raise ValueError("not a row")
                 jsonl.append(row)
             if jsonl:
-                return jsonl
+                return normalize(jsonl)
         except ValueError:
             pass
     try:
-        return list(csv.DictReader(raw.splitlines()))
+        return normalize(list(csv.DictReader(raw.splitlines())))
     except (csv.Error, ValueError):
         return []
 
@@ -289,6 +322,32 @@ def lead_scope(lead, roster, rows):
     selected.update(str(row.get("seat", row.get("seat_id", ""))) for row in rows or []
                     if row.get("lead") == lead)
     return selected
+
+
+def interactive_seats(roster, roster_owner, helper_rows_):
+    seats = {seat for seat, entry in roster.items()
+             if isinstance(entry, dict) and entry.get("role") in {"main", "parent"}}
+    if roster_owner in roster:
+        seats.add(roster_owner)
+    relation_fields = ("parent", "parent_seat", "lead", "lead_seat", "launched_by", "supervisor")
+    for entry in roster.values():
+        if not isinstance(entry, dict):
+            continue
+        for field in relation_fields:
+            parent = entry.get(field)
+            if isinstance(parent, str) and parent in roster:
+                seats.add(parent)
+    for parent, entry in roster.items():
+        if not isinstance(entry, dict):
+            continue
+        for field in ("children", "child_seats"):
+            children = entry.get(field, [])
+            if isinstance(children, list) and any(child in roster for child in children):
+                seats.add(parent)
+    # The fleet helper log records the lead who owns each child launch. This
+    # covers current rosters whose historical child entries predate parent links.
+    seats.update(str(row["lead"]) for row in helper_rows_ if row.get("lead") in roster)
+    return seats
 
 
 def load_catalogue(runtime: str, entry: dict):
@@ -422,8 +481,7 @@ def audit(args):
             violations.append(("68", seat, "live helper has no Running row in the configured helper log", "record this seat as Running in the site helper log"))
 
     for seat, watch_pids in watchers.items():
-        entry = roster.get(seat, {})
-        is_lead = seat == args.lead or seat == roster_data.get("roster_owner") or (isinstance(entry, dict) and entry.get("role") in {"main", "parent"})
+        is_lead = seat == args.lead or seat in interactive_seats(roster, roster_data.get("roster_owner"), rows or [])
         if seat not in runners and not is_lead:
             violations.append(("30", seat, f"ORPHAN-WATCH pid={watch_pids[0]}: no live agentmail-run process", "stop the watcher for the closed seat"))
     for seat, data in closed.items():
