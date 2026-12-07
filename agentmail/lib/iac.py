@@ -218,14 +218,15 @@ def run_bounded(command, *, timeout, input=None, **kwargs):
         out, err = proc.communicate(input=input, timeout=timeout)
         return subprocess.CompletedProcess(command, proc.returncode, out, err)
     except BaseException:
+        # macOS raises PermissionError, not ProcessLookupError, when only unreaped processes remain.
         try:
             os.killpg(proc.pid, signal.SIGTERM)
             proc.wait(timeout=2)
-        except (ProcessLookupError, subprocess.TimeoutExpired):
+        except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
             pass
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         proc.wait()
         raise

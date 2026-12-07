@@ -283,6 +283,11 @@ class Protocol(unittest.TestCase):
         self.assertEqual(out.getvalue().count("MAIL b "), 2)
         self.assertEqual(len(self.files("b")), 2)
 
+    def test_timeout_is_reported_when_the_dead_group_refuses_signals(self):
+        with patch.object(iac.os, "killpg", side_effect=PermissionError):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                iac.run_bounded([sys.executable, "-c", "import time; time.sleep(0.3)"], timeout=0.05)
+
     def test_timeout_terminates_descendant_command_group(self):
         marker = Path(self.temp.name) / "child-survived"
         child = "import time; from pathlib import Path; time.sleep(1); Path(" + repr(str(marker)) + ").touch()"
