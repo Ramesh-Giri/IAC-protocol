@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Offline, read-only audit of the live AgentMail fleet against operating rules.
+
+Reads the roster, maildir, fleet event log, local overlay and local model caches;
+uses ps and tmux only to observe running seats. It never changes fleet state.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+PROMPTS = (
+    "do you want to proceed", "yes, i trust", "trust this folder", "enter to confirm",
+    "allow once", "approve this", "press enter to continue", "waiting for approval",
+    "enter to select", "model switch", "safeguards flagged", "hooks need review",
+    "folder access", "trust and continue", "adding a new directory", "yes, add it",
+    "permission request", "allow access",
+)
+RUNNER_RE = re.compile(r"agentmail-run\s+--seat(?:=|\s+)([A-Za-z0-9_.-]+)")
+WATCH_RE = re.compile(r"mail-watch\s+([A-Za-z0-9_.-]+)")
+
+
+def run(*argv: str, timeout: float = 0.45) -> str:
+    return run_result(*argv, timeout=timeout)[0]
+
+
+def run_result(*argv: str, timeout: float = 0.45):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        return p.stdout or "", p.returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return "", None
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("-d", dest="mail_root", default=str(Path(__file__).resolve().parents[2] / ".agent-mail"),
+                   help="mail root containing roster.json")
+    p.add_argument("--lead", help="only audit seats launched by this lead")
+    p.add_argument("--json", action="store_true", help="emit JSON instead of text")
+    p.add_argument("--grace", type=float, default=20, metavar="MINUTES",
+                   help="minutes allowed between DONE mail and seat closure (default: 20)")
+    return p.parse_args(argv)
+
+
+def read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def load_events(root: Path):
+    events = []
+    try:
+        for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    return events
+
+
+def process_snapshot():
+    # macOS and BSD ps both support this form; fixture tests provide a fake ps.
+    fixture = os.environ.get("RULE_CHECK_PS_FILE")
+    if fixture:
+        try:
+            return Path(fixture).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+    output, status = run_result("ps", "-axo", "pid=,command=", timeout=0.6)
+    return output.splitlines() if status == 0 else None
+
+
+def parse_processes(lines):
+    runners, watchers = {}, {}
+    for line in lines:
+        # Ignore the ps command itself and shell arguments that merely mention the pattern.
+        if "rule-check" in line or "ps -axo" in line:
+            continue
+        match = RUNNER_RE.search(line)
+        if match:
+            runners.setdefault(match.group(1), []).append(line.strip().split(None, 1)[0])
+        match = WATCH_RE.search(line)
+        if match:
+            watchers.setdefault(match.group(1), []).append(line.strip().split(None, 1)[0])
+    return runners, watchers
+
+
+def startup_prompt(screen: str) -> bool:
+    """Match a live selected startup choice, not matching text in a diff/scrollback."""
+    lines = [line.rstrip() for line in screen.splitlines()]
+    visible = [line for line in lines[-16:] if line.strip()]
+    # Printed diffs and patch hunks can contain literal prompt copy. They are not
+    # interactive choices, even when the screen's cursor happens to be below them.
+    visible = [line for line in visible if not re.match(r"^\s*(?:\+\+? |--? |@@)", line)]
+    markers = [i for i, line in enumerate(visible)
+               if re.search(r"(?:^|\s)[›❯➤]\s*", line) or re.search(r"\[[ xX]\]\s*", line)]
+    if not markers:
+        return False
+    tail = "\n".join(visible[-16:]).lower()
+    codex = "folder access" in tail and "trust this folder" in tail and "trust and continue" in tail
+    claude = "adding a new directory" in tail and "yes, add it" in tail
+    generic = any(prompt in tail for prompt in PROMPTS)
+    return codex or claude or generic
+
+
+def pane_records(lines):
+    result = []
+    for line in lines:
+        cols = line.split("\t", 4)
+        if len(cols) < 4:
+            cols = line.split("|", 4)
+        if len(cols) >= 4:
+            pane, session, window, seat = cols[:4]
+            title = cols[4] if len(cols) > 4 else ""
+            result.append({"pane": pane, "session": session, "window": window,
+                           "seat": seat.strip(), "title": title})
+    return result
+
+
+def read_tmux(approved):
+    session, window = approved.split(":", 1)
+    windows = run("tmux", "list-windows", "-a", "-F", "#{session_name}\t#{window_name}")
+    clients = run("tmux", "list-clients", "-t", session, "-F", "#{client_tty}\t#{window_id}")
+    target_id = run("tmux", "display-message", "-p", "-t", approved, "#{window_id}").strip()
+    panes = run("tmux", "list-panes", "-a", "-F",
+                "#{pane_id}\t#{session_name}\t#{window_name}\t#{@seat}\t#{pane_title}")
+    return windows.splitlines(), clients.splitlines(), target_id, pane_records(panes.splitlines())
+
+
+def parse_mail(path: Path):
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    header = text.split("---", 2)
+    if len(header) < 3:
+        return None
+    fields = {}
+    for key in ("from", "to", "type", "subject", "sent", "task_id", "thread"):
+        m = re.search(rf"(?m)^{re.escape(key)}:\s*(?:\"([^\"]*)\"|'([^']*)'|([^\n#]+))", header[1])
+        if m:
+            fields[key] = next((v for v in m.groups() if v is not None), "").strip()
+    fields["path"] = path
+    return fields
+
+
+def done_mail(root: Path, seat: str, lead: str):
+    """Read only the likely lead's maildir and candidate files for this sender."""
+    found = []
+    folder = root / lead
+    for box in ("new", "cur"):
+        directory = folder / box
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name.startswith(".") or not entry.is_file(follow_symlinks=False):
+                        continue
+                    # AgentMail filenames include the sender seat. Generic fixture or
+                    # imported names are still parsed because no sender can be assumed.
+                    if f"-{seat}-" not in entry.name and not entry.name.startswith("done"):
+                        continue
+                    fields = parse_mail(Path(entry.path))
+                    if fields and fields.get("from") == seat and fields.get("type", "").lower() == "done" and fields.get("to") == lead:
+                        found.append(fields)
+        except OSError:
+            continue
+    return found
+
+
+def parse_time(value, fallback=None):
+    try:
+        stamp = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=dt.timezone.utc)
+        return stamp
+    except (AttributeError, ValueError):
+        return fallback
+
+
+def close_map(roster, events):
+    closed = {}
+    for seat, data in roster.items():
+        if isinstance(data, dict) and (data.get("status") == "closed" or data.get("runtime_status") == "closed"):
+            closed[seat] = data
+    for event in events:
+        if event.get("event_type") == "closed" and event.get("seat_id"):
+            closed.setdefault(event["seat_id"], event)
+    return closed
+
+
+def find_helper_log(root: Path, repo: Path):
+    config_paths = [repo / "local" / "fleet.json", repo / "agentmail" / "local" / "fleet.json",
+                    root / "local" / "fleet.json"]
+    override = os.environ.get("IAC_FLEET_CONFIG")
+    if override:
+        config_paths.insert(0, Path(override).expanduser())
+    for config in config_paths:
+        data = read_json(config)
+        if isinstance(data, dict) and data.get("helper_log"):
+            path = Path(os.path.expanduser(str(data["helper_log"])))
+            if not path.is_absolute():
+                path = config.parent / path
+            return path
+    return None
+
+
+def helper_rows(path: Path | None):
+    if path is None:
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    if not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [row for row in parsed if isinstance(row, dict)]
+        if isinstance(parsed, dict):
+            rows = parsed.get("helpers", parsed.get("entries", []))
+            return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    except ValueError:
+        jsonl = []
+        try:
+            for line in raw.splitlines():
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("not a row")
+                jsonl.append(row)
+            if jsonl:
+                return jsonl
+        except ValueError:
+            pass
+    try:
+        return list(csv.DictReader(raw.splitlines()))
+    except (csv.Error, ValueError):
+        return []
+
+
+def lead_scope(lead, roster, rows):
+    if not lead:
+        return None
+    selected = {seat for seat, data in roster.items()
+                if isinstance(data, dict) and data.get("lead") == lead}
+    selected.update(str(row.get("seat", row.get("seat_id", ""))) for row in rows or []
+                    if row.get("lead") == lead)
+    return selected
+
+
+def load_catalogue(runtime: str, entry: dict):
+    if runtime == "codex-cli":
+        override = os.environ.get("CODEX_MODELS_CACHE")
+        home = Path(os.path.expanduser(str(entry.get("codex_home") or "~/.codex")))
+        path = Path(os.path.expanduser(override)) if override else home / "models_cache.json"
+    elif runtime == "claude-code":
+        override = os.environ.get("CLAUDE_MODEL_CATALOG_GLOB")
+        home = Path(os.path.expanduser(str(entry.get("claude_home") or "~/.claude")))
+        pattern = os.path.expanduser(override) if override else str(home / "cache/model-catalog/*.json")
+        files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+        path = Path(files[0]) if files else None
+    else:
+        return set(), None
+    data = read_json(path) if path else None
+    if not isinstance(data, dict):
+        return set(), None
+    if runtime == "codex-cli":
+        ids = {str(m.get("slug")) for m in data.get("models", []) if isinstance(m, dict) and m.get("slug")}
+        fetched = data.get("fetched_at")
+    else:
+        models = data.get("catalog", {}).get("config", {}).get("models", [])
+        ids = {str(m.get("id")) for m in models if isinstance(m, dict) and m.get("id")}
+        fetched = data.get("fetchedAt")
+        try:
+            if data.get("staleAt") and dt.datetime.now().timestamp() * 1000 > float(data["staleAt"]):
+                fetched = None
+        except (TypeError, ValueError):
+            fetched = None
+    return ids, fetched
+
+
+def check_documents(repo: Path, seat: str, data: dict, outcome: str, violations, warnings):
+    task = data.get("task_id")
+    commits = data.get("commits", [])
+    branch = data.get("branch")
+    if not task or not commits or not branch:
+        return
+    merged = outcome in {"merged", "merged_then_reworked"}
+    report = f"docs/changes/{task}.md"
+    paths = set()
+    for commit in commits if isinstance(commits, list) else [commits]:
+        p = run("git", "-C", str(repo), "ls-tree", "-r", "--name-only", str(commit), timeout=0.6)
+        paths.update(p.splitlines())
+    missing_report = report not in paths
+    task_type = str(data.get("task_type", data.get("kind", ""))).lower()
+    feature = bool(data.get("feature") or task_type == "feature" or "feature" in task_type)
+    missing_break = feature and not any(Path(x).name.lower() in {"break.md", "triage.md"} or "/triage/" in x.lower() for x in paths)
+    for missing, rule, text, fix in ((missing_report, "27", f"merged task {task} has commits but no {report}", f"add {report} on the branch"),
+                                    (missing_break, "43", f"merged feature task {task} has no BREAK.md or triage", "complete and record the break pass before merge")):
+        if missing:
+            item = (rule, seat, text, fix)
+            (violations if merged else warnings).append(item)
+
+
+def audit(args):
+    root = Path(args.mail_root).expanduser().resolve()
+    roster_data = read_json(root / "roster.json")
+    if not isinstance(roster_data, dict) or not isinstance(roster_data.get("agents"), dict):
+        return [("0", "rule-check", f"cannot read roster at {root / 'roster.json'}", "pass -d MAIL_ROOT pointing to a readable AgentMail root")], [], []
+    roster = roster_data["agents"]
+    events = load_events(root)
+    closed = close_map(roster, events)
+    proc_lines = process_snapshot()
+    runners, watchers = parse_processes(proc_lines or [])
+    repo = Path(os.environ.get("RULE_CHECK_REPO", Path(__file__).resolve().parents[2])).resolve()
+    helper_path = find_helper_log(root, repo)
+    rows = helper_rows(helper_path)
+    selected = lead_scope(args.lead, roster, rows)
+    if selected is not None:
+        runners = {seat: pids for seat, pids in runners.items() if seat in selected}
+        watchers = {seat: pids for seat, pids in watchers.items() if seat in selected}
+    violations, warnings, notices = [], [], []
+    if proc_lines is None:
+        violations.append(("30/68", "process-snapshot", "could not read the local process list", "rerun rule-check where ps is available"))
+    if helper_path is None:
+        notices.append("NOTICE r68 helper log unset; live-runner helper-log checks skipped")
+        rows = []
+    elif rows == [] and not helper_path.exists():
+        violations.append(("68", "helper-log", "configured helper log is missing", "create the configured log and record each live helper"))
+
+    session = os.environ.get("IAC_GRID_SESSION", "fleet")
+    window = os.environ.get("IAC_GRID_WINDOW", "seats")
+    approved = f"{session}:{window}"
+    all_windows, clients, target_id, panes = read_tmux(approved)
+    roster_seats = set(roster)
+    # Fleet guard's visible-grid checks, made one-shot and suitable for automation.
+    approved_clients = [line.split("\t") for line in clients if line.strip()]
+    if not target_id or not approved_clients:
+        violations.append(("30/69", "fleet-grid", f"HIDDEN: no visible approved window {approved}", "attach a terminal to the approved seats window"))
+    elif all(len(cols) < 2 or cols[1] != target_id for cols in approved_clients):
+        violations.append(("30/69", "fleet-grid", f"HIDDEN: attached terminal does not show {approved}", "select the approved seats window in the attached terminal"))
+    duplicate_grids = [line for line in all_windows if len(line.split("\t")) >= 2 and line.split("\t", 1)[1] == window]
+    if len(duplicate_grids) > 1:
+        violations.append(("30/69", "fleet-grid", f"{len(duplicate_grids)} windows named {window!r} exist", "keep one seats grid and move all seats into it"))
+    by_seat = {}
+    for pane in panes:
+        title_seat = re.sub(r"^[^A-Za-z0-9]+", "", pane["title"]).strip()
+        raw_seat = pane["seat"]
+        if raw_seat == "fleet-holder" or title_seat == "fleet-holder":
+            raw_seat = title_seat = ""
+        identity = raw_seat or title_seat
+        seat = identity if identity in roster_seats else ""
+        if seat:
+            by_seat.setdefault(seat, []).append(pane)
+        is_approved = pane["session"] == session and pane["window"] == window
+        if is_approved and identity and identity not in roster_seats:
+            violations.append(("30/69", pane["pane"], f"STRAY-PANE seat={identity!r} in {approved}", "remove the unregistered pane or register its seat"))
+        if not is_approved and seat in roster_seats and (selected is None or seat in selected):
+            violations.append(("30/69", seat, f"seat pane {pane['pane']} is outside {approved}", "move the pane into the single approved seats grid"))
+        if is_approved and seat and (selected is None or seat in selected):
+            screen = run("tmux", "capture-pane", "-p", "-t", pane["pane"], timeout=0.35)
+            if startup_prompt(screen):
+                violations.append(("68", seat, "startup prompt reached the human", "fix the shared launcher or seat configuration, then relaunch through the approved path"))
+    # Treat panes without any stable @seat as stray in the approved grid.
+    for pane in panes:
+        if pane["session"] == session and pane["window"] == window and not pane["seat"] and not re.sub(r"^[^A-Za-z0-9]+", "", pane["title"]).strip():
+            violations.append(("30/69", pane["pane"], "STRAY-PANE has no stable @seat identity", "label the pane with its registered @seat value or remove it"))
+
+    helper_by_seat = {}
+    for row in rows or []:
+        helper_by_seat.setdefault(str(row.get("seat", row.get("seat_id", ""))), []).append(row)
+    for seat, pids in runners.items():
+        entry = roster.get(seat)
+        if not isinstance(entry, dict) or not entry.get("model") or not entry.get("runtime"):
+            violations.append(("68", seat, "live runner has no roster entry with explicit model and runtime", "add the seat's approved model and runtime to roster.json"))
+        if not any(pane["session"] == session and pane["window"] == window and pane["seat"] == seat for pane in by_seat.get(seat, [])):
+            violations.append(("68", seat, "live runner has no pane in the approved grid with @seat=" + seat, "launch or regrid the seat with its stable @seat label"))
+        if helper_path is not None and not any(str(row.get("state", "")).lower() == "running" for row in helper_by_seat.get(seat, [])):
+            violations.append(("68", seat, "live helper has no Running row in the configured helper log", "record this seat as Running in the site helper log"))
+
+    for seat, watch_pids in watchers.items():
+        entry = roster.get(seat, {})
+        is_lead = seat == args.lead or seat == roster_data.get("roster_owner") or (isinstance(entry, dict) and entry.get("role") == "parent")
+        if seat not in runners and not is_lead:
+            violations.append(("30", seat, f"ORPHAN-WATCH pid={watch_pids[0]}: no live agentmail-run process", "stop the watcher for the closed seat"))
+    for seat, data in closed.items():
+        if selected is not None and seat not in selected:
+            continue
+        alive = []
+        if seat in runners:
+            alive.append("runner")
+        if seat in by_seat:
+            alive.append("pane")
+        if seat in watchers:
+            alive.append("watcher")
+        if alive:
+            violations.append(("30", seat, "seat-close exists but " + ", ".join(alive) + " is still alive", "stop the runner and watcher, and remove the pane"))
+
+    now = dt.datetime.now(dt.timezone.utc)
+    for seat, pids in runners.items():
+        data = roster.get(seat, {})
+        lead = (data.get("lead") if isinstance(data, dict) else None) or args.lead or roster_data.get("roster_owner")
+        dones = done_mail(root, seat, str(lead)) if lead else []
+        latest = max((parse_time(m.get("sent")) for m in dones if parse_time(m.get("sent"))), default=None)
+        if latest and (now - latest).total_seconds() > args.grace * 60 and seat not in closed:
+            violations.append(("30", seat, f"DONE mail remains live {int((now-latest).total_seconds()//60)} minutes later without seat-close", "review the handoff, close the seat, and remove its runner, pane and watcher"))
+
+    for seat, rows_for_seat in helper_by_seat.items():
+        if selected is not None and seat not in selected:
+            continue
+        if not seat or seat in runners or seat in closed:
+            continue
+        for row in rows_for_seat:
+            if str(row.get("state", "")).lower() == "running":
+                violations.append(("68", seat, "helper log says Running but no live process or seat-close exists", "close the seat or update the stale helper-log row"))
+                break
+
+    live_runtimes = {str(roster.get(seat, {}).get("runtime", "")) for seat in runners}
+    for runtime in sorted(live_runtimes):
+        if runtime not in {"codex-cli", "claude-code"}:
+            continue
+        runtime_seats = [seat for seat in runners if roster.get(seat, {}).get("runtime") == runtime]
+        catalogues = {seat: load_catalogue(runtime, roster.get(seat, {})) for seat in runtime_seats}
+        if not any(ids for ids, _ in catalogues.values()):
+            violations.append(("19/46", runtime, "today's local model catalogue returned 0 model ids", "refresh this runtime's local model catalogue and rerun rule-check"))
+            continue
+        for seat, (ids, fetched) in catalogues.items():
+            if not ids:
+                violations.append(("19/46", seat, f"{runtime} catalogue returned 0 model ids for this seat's account", "refresh the runtime catalogue for this account"))
+                continue
+            fresh = parse_time(str(fetched))
+            if not fresh or fresh.date() != now.astimezone().date():
+                violations.append(("19/46", seat, f"local {runtime} catalogue is missing or not from today", "refresh the runtime catalogue and rerun rule-check"))
+            entry = roster.get(seat, {})
+            if entry.get("model") and entry["model"] not in ids:
+                violations.append(("19/46", seat, f"live roster model {entry['model']!r} is absent from today's {runtime} catalogue", "use a model id present in today's runtime catalogue"))
+
+    for seat, data in roster.items():
+        if selected is not None and seat not in selected:
+            continue
+        if isinstance(data, dict) and data.get("status") == "closed":
+            check_documents(repo, seat, data, str(data.get("outcome", "")), violations, warnings)
+
+    return violations, warnings, notices
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.grace < 0:
+        print("error: --grace must be non-negative", file=sys.stderr)
+        return 2
+    violations, warnings, notices = audit(args)
+    if args.json:
+        print(json.dumps({"violations": [dict(rule=rule, subject=subject, what=what, fix=fix)
+                                         for rule, subject, what, fix in violations],
+                          "warnings": [dict(rule=rule, subject=subject, what=what, fix=fix)
+                                       for rule, subject, what, fix in warnings],
+                          "notices": notices}, sort_keys=True))
+    else:
+        for line in notices:
+            print(line)
+        for rule, subject, what, fix in violations:
+            print(f"VIOLATION r{rule} {subject}: {what} -> {fix}")
+        for rule, subject, what, fix in warnings:
+            print(f"WARN r{rule} {subject}: {what} -> {fix}")
+        if not violations:
+            print("rule-check: clean")
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

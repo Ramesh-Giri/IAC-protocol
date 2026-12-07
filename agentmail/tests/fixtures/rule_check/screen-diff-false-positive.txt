@@ -1,0 +1,5 @@
+diff --git a/docs/example.md b/docs/example.md
++ Folder access
++ Trust this folder?
++ › Trust and continue
+@@ -1,2 +1,3 @@

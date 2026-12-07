@@ -594,3 +594,15 @@ Public repositories additionally run `agentmail/bin/public-scan` (pre-commit and
 Write examples with generic names (`the app`, `<IAC root>`, repo-relative paths); never real product, company or people names or absolute home paths.
 If a private term reaches a public remote, scrub the files, rewrite the history with git-filter-repo, force-push every branch after the owner's approval, and ask the host to purge cached commits.
 Origin: 2026-11-28, private names and paths re-entered this public repository after an earlier cleanup because nothing enforced it.
+
+## 68. Use only registered, visible helper seats
+
+Every helper is a registered mail-native roster seat with an explicit model, disjoint owned files, and a row in the site's helper log. Keep it visible in the approved terminal layout; verify the task was received and the helper is working. Fix startup prompts through the shared launcher and seat configuration; never pass a trust or permission prompt to the operator.
+
+## 69. Keep tmux seats in one labeled grid
+
+Place every launched seat in the single tiled window configured by `IAC_GRID_SESSION` and `IAC_GRID_WINDOW` (defaults: `fleet:seats`). Set each pane's `@seat` option and show that label in its top border. Use the stable pane ID for checks and input; regrid existing panes with `agentmail-launch --regrid --apply` without stopping their processes. Open a terminal client for the grid only when none currently views it.
+
+## 70. Run the live rule auditor before reporting
+
+Main agents run `agentmail/bin/rule-check` at the end of every turn and before reporting to the operator; every `VIOLATION` is fixed or reported.
