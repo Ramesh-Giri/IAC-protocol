@@ -65,6 +65,7 @@ Capture pane IDs at creation and verify the seat title before targeting them.
 
 Inspect an `agentmail-launch --terminal tmux` dry-run before any authorized `--apply`.
 Codex workers omit `--skip-permissions`; Claude-specific bypass arguments are not portable and require existing authorization and safeguards.
+For Codex workers, "do not open a terminal or app" means do not open new terminal windows or GUI apps. Running shell commands in the approved working directory and worktrees is expected.
 Keep the supervisor's interactive profile separate from unattended workers.
 The launcher types or submits only on a complete recognized idle composer (or confirms an exact-cwd folder dialog).
 Working above the current composer and footer receives zero keys; Compacting receives zero keys and bounded recaptures.

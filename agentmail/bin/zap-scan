@@ -2,7 +2,7 @@
 """Inventory-only ZAP gate. Default: bounded passive baseline, no active scan.
 
 Runs the separately installed upstream image without downloads or add-on updates.
-Active modes require the host's boolean permission plus Ramesh's literal instruction.
+Active modes require the host's boolean permission plus the operator’s literal instruction.
 """
 from __future__ import annotations
 
@@ -314,10 +314,10 @@ def run_scan(args):
     if args.path and args.path not in entry["paths"]:
         raise Usage("--path must exactly match an inventory path")
     if args.mode != "baseline":
-        if entry.get("active_scan_allowed") is not True or not args.ramesh_instruction or not args.ramesh_instruction.strip():
-            raise Usage("active scan requires active_scan_allowed: true AND --ramesh-instruction containing Ramesh's literal authorization")
-    elif args.ramesh_instruction:
-        raise Usage("--ramesh-instruction is for explicitly selected api/full mode")
+        if entry.get("active_scan_allowed") is not True or not args.operator_instruction or not args.operator_instruction.strip():
+            raise Usage("active scan requires active_scan_allowed: true AND --operator-instruction containing the operator’s literal authorization")
+    elif args.operator_instruction:
+        raise Usage("--operator-instruction is for explicitly selected api/full mode")
     if args.mode == "api" and args.api_path not in entry["paths"]:
         raise Usage("api mode requires --api-path exactly matching an inventoried OpenAPI document path")
     if args.api_path and args.mode != "api":
@@ -402,7 +402,7 @@ def run_scan(args):
                    requests_per_second=args.requests_per_second, paths=entry["paths"],
                    scan_policy=str(policy_path.resolve()) if policy_path.exists() else None,
                    active_scan_allowed=entry.get("active_scan_allowed", False),
-                   ramesh_instruction=args.ramesh_instruction, rules=entry.get("zap_rules", {}),
+                   operator_instruction=args.operator_instruction, rules=entry.get("zap_rules", {}),
                    alerts=len(alerts), high=sum(str(a.get("riskcode")) == "3" for a in alerts),
                    medium=sum(str(a.get("riskcode")) == "2" for a in alerts))
     private_write(out / "summary.json", json.dumps(summary, indent=2))
@@ -415,7 +415,7 @@ def main(argv=None):
     if argv in (["-v"], ["-V"], ["--version"]):
         print(VERSION)
         return 0
-    p = Parser(description=__doc__, epilog="Examples: zap-scan example.com; zap-scan example.com --mode full --ramesh-instruction '<literal instruction>'")
+    p = Parser(description=__doc__, epilog="Examples: zap-scan example.com; zap-scan example.com --mode full --operator-instruction '<literal instruction>'")
     p.add_argument("host")
     p.add_argument("--inventory", type=Path, default=INVENTORY)
     p.add_argument("--scan-policy", type=Path, help="optional per-host permissions/rules overlay; default websec-scans.local.json beside inventory")
@@ -423,7 +423,7 @@ def main(argv=None):
     p.add_argument("--mode", choices=("baseline", "api", "full"), default="baseline")
     p.add_argument("--path")
     p.add_argument("--api-path")
-    p.add_argument("--ramesh-instruction")
+    p.add_argument("--operator-instruction")
     p.add_argument("--requests-per-second", type=int, default=1)
     p.add_argument("--minutes", type=int, default=1)
     if not argv:

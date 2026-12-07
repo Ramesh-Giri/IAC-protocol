@@ -12,7 +12,7 @@ throwaway session in a detached tmux window, scrape it, and kill it.
 Reads only. Costs ~nothing: /usage and /status are UI commands, not model calls.
 """
 from __future__ import annotations
-import argparse, json, os, re, shutil, subprocess, sys, time, uuid
+import argparse, glob, json, os, re, shutil, subprocess, sys, time, uuid
 
 CACHE = os.path.expanduser("~/.cache/iac/fleet-usage.json")  # read by agentmail-launch headroom gate (rule 46)
 
@@ -80,8 +80,8 @@ def main() -> int:
         left["claude"] = _pct_left(rows, "claude")
 
     codex = shutil.which("codex")
-    homes = [h for h in [os.path.expanduser("~/.codex"), os.path.expanduser("~/.codex-ramesh")]
-             if os.path.isfile(os.path.join(h, "auth.json"))]
+    homes = sorted({os.path.expanduser("~/.codex"), *glob.glob(os.path.expanduser("~/.codex-*"))})
+    homes = [h for h in homes if os.path.isfile(os.path.join(h, "auth.json"))]
     for home in homes:
         label = "CODEX" if home.endswith("/.codex") else "CODEX (" + os.path.basename(home) + ")"
         print(f"\n=== {label} ===")

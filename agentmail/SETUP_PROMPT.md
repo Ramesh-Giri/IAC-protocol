@@ -57,7 +57,7 @@ git clone "IAC_REPOSITORY_URL" "/absolute/parent/CHOSEN_NAME"
 ```
 
 Replace the example values; never execute literal placeholders. For the
-public toolkit, the URL is `https://github.com/Ramesh-Giri/IAC-protocol.git`.
+public toolkit, the URL is `IAC_REPOSITORY_URL`.
 If a destination already exists, inspect it read-only and ask whether to use
 it or select another destination. Do not remove it or clone over it.
 

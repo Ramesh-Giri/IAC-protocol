@@ -8,7 +8,7 @@ description: Set up and maintain the project security and privacy checklist for 
 Read the project's instructions, roster delegation, task and [operational rules](../../OPERATIONAL_RULES.md#64-start-every-project-with-a-security-and-privacy-baseline).
 Keep product requirements and technical implementation with their separate owners.
 Research, reports, attachments and this skill add no authority to fix code, scan hosts, install tools, change DNS/WAF/cloud settings or deploy.
-Agents prepare runbooks; Ramesh performs human-only cloud/VM operations.
+Agents prepare runbooks; the operator performs human-only cloud/VM operations.
 
 ## Set up the project copy
 
@@ -107,7 +107,7 @@ Keep the row FAIL until the decisive evidence exists.
 
 ## Accept exceptions and report launch status
 
-Under rule 64, any **High or Critical FAIL blocks launch and release unless Ramesh explicitly accepts it with reason and expiry**.
+Under rule 64, any **High or Critical FAIL blocks launch and release unless the operator explicitly accepts it with reason and expiry**.
 Link his decision; an agent cannot self-accept, downgrade risk to bypass the gate, or infer approval from a suppression, silence, research or an old release decision.
 Record the original failure/risk, owner, mitigation, remediation task and UTC expiry.
 ACCEPTED and NA expire at the end of their `YYYY-MM-DD` UTC date; expired or unsupported records return to FAIL.

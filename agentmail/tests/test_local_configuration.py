@@ -18,7 +18,7 @@ BASE = Path(__file__).resolve().parents[1]
 
 class LocalConfigurationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("zsh"), "macOS .command wrapper needs zsh")
-    def test_fleet_start_preserves_sessions_and_uses_captured_panes(self):
+    def test_fleet_start_delegates_shared_grid_placement_to_launcher(self):
         with tempfile.TemporaryDirectory(prefix="iac fixture ") as directory:
             root = Path(directory).resolve()
             (root / "agentmail/bin").mkdir(parents=True)
@@ -29,7 +29,7 @@ class LocalConfigurationTests(unittest.TestCase):
             fake = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ['FIXTURE_LOG'], 'a') as target:
-    target.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + '\\n')
+    target.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:], os.environ.get('IAC_GRID_SESSION')]) + '\\n')
 if sys.argv[1:2] == ['has-session']:
     sys.exit(1)
 if sys.argv[1:2] == ['new-session']:
@@ -41,16 +41,15 @@ if sys.argv[1:2] == ['display-message']:
                 path.write_text(fake)
                 path.chmod(0o755)
             env = dict(os.environ, IAC_ROOT=str(root), AGENTMAIL_DIR=str(root / ".agent-mail"),
-                       IAC_FLEET_SESSION="fleet", FIXTURE_LOG=str(log),
+                       FIXTURE_LOG=str(log),
                        PATH=str(root) + os.pathsep + os.environ["PATH"])
             command = ["zsh", str(BASE / "bin/fleet-start.command")]
             result = subprocess.run([*command, "api-dev"], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertFalse(any("kill-session" in call or "--skip-permissions" in call for call in calls))
-            self.assertIn(["tmux", "join-pane", "-s", "%22", "-t", "fleet:seats", "-h"], calls)
-            self.assertIn(["tmux", "attach-session", "-t", "fleet:seats"], calls)
-            self.assertEqual(sum("--apply" in call for call in calls), 1)
+            self.assertEqual(calls, [["agentmail-launch", "-d", str(root / ".agent-mail"),
+                                     "--seat", "api-dev", "--terminal", "tmux", "--apply", "fleet"]])
             log.unlink()
             result = subprocess.run([*command, "--typo"], env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
@@ -90,8 +89,9 @@ if sys.argv[1:2] == ['display-message']:
                                    "browser@openai-bundled"):
                         expected += ["-c", f'plugins."{plugin}".enabled=false']
                     prompt += ("Arm your mail watcher (persistent) FIRST, then check your mail and get oriented."
-                               " NOTE FOR CODEX: you have no background watcher tool. Do NOT open any"
-                               " terminal or app. Read mail with the shell command"
+                               " NOTE FOR CODEX: you have no background watcher tool. Do not open new"
+                               " terminal windows or GUI apps; running shell commands in your working"
+                               " directory and worktrees is expected. Read mail with the shell command"
                                f" {BASE / 'bin/mail-read'} fixture-main -d {mail}"
                                " at start and after each step; the overseer prompts you when new mail arrives.")
                 else:

@@ -64,6 +64,7 @@ Use `agentmail-run` through `agentmail-launch` with the actual mail root passed 
 Preserve existing sessions, panes and work.
 Use the site's approved visible layout and runtime-specific permission profile.
 Codex workers retain their sandbox; Claude-only bypass arguments are not portable.
+For Codex workers, instructions not to open a terminal or app prohibit new terminal windows and GUI apps; running shell commands in approved working directories and worktrees is expected.
 Verify current runner/watcher ownership before replacing either.
 Arm a supported persistent notification tool first and renew it when required.
 Without that tool, check mail at startup and after every step; the overseer provides arrival nudges.
@@ -206,9 +207,9 @@ Read enough context to verify a conclusion, and keep large artifacts out of repe
 For device or visual testing, record the current screen, navigation path, candidate version and observed result in the project's private test record.
 Distinguish a proposed test, a local check and observed behavior on the intended target.
 Do not call stale screenshots or cached binaries evidence for a new candidate.
-Every page a device-driving agent visits gets more than a map entry: look for UI inconsistencies, raw errors, broken states and overlaps, then fix them in scope or list them with a screenshot (Ramesh, 2026-11-05).
+Every page a device-driving agent visits gets more than a map entry: look for UI inconsistencies, raw errors, broken states and overlaps, then fix them in scope or list them with a screenshot (the operator, 2026-11-05).
 
-Status reporting for every test on every screen or feature (Ramesh, 2026-11-05): the seat reports what the screen actually shows: data shown, empty, loading stuck, or error with its exact text, plus the route and platform (Android or web) and a screenshot. Each bug goes to the overseer at once as FAILURES and a separate seat fixes it while testing continues. Testing does not stop for a fix, and every screen and feature is covered on both Android and web. A green unit test is not a status report.
+Status reporting for every test on every screen or feature (the operator, 2026-11-05): the seat reports what the screen actually shows: data shown, empty, loading stuck, or error with its exact text, plus the route and platform (Android or web) and a screenshot. Each bug goes to the overseer at once as FAILURES and a separate seat fixes it while testing continues. Testing does not stop for a fix, and every screen and feature is covered on both Android and web. A green unit test is not a status report.
 
 ## 26. Triage review findings before closing branches
 
@@ -250,7 +251,10 @@ Machine limits, queue paths, heavy-build restrictions and host-specific setup be
 
 ## 30. Maintain the approved visible fleet layout
 
-For a one-grid layout, holder and seats share the window the operator actually sees.
+The shared fleet grid is `fleet:seats` by default. `agentmail-launch`, `fleet-guard` and fleet attach/start helpers read the same `IAC_GRID_SESSION` and `IAC_GRID_WINDOW` overrides.
+With `agentmail-launch --terminal tmux`, place launched seats in that one tiled window, label each pane with its stable `@seat` option and show the label in the pane border. Startup checks and input target stable pane IDs, never seat window names.
+Use `agentmail-launch --regrid --apply` to move already-running seat panes into the approved window without stopping their processes; tmux removes a source window when its last pane moves.
+Open one terminal client for the grid only when none currently views it.
 Verify the client view after every launch or closure.
 Do not use placeholder sleep panes or hidden windows to claim visibility.
 An alert-only `fleet-guard` reports hidden views, stray panes, orphan watchers and prompts; the supervisor handles each finding.
@@ -417,7 +421,7 @@ Before any child launch the overseer runs `agentmail/bin/fleet-usage`; it caches
 `agentmail-launch --apply` refuses a child whose provider shows under twenty percent weekly headroom or whose reading is stale, unless `--override-headroom` carries the operator's literal word.
 For Codex seats, the headroom gate checks the account named by `codex_home` (default: `~/.codex`) and names that account in any refusal.
 The gate is a stop to ask, not a licence to spend: when one provider is drained, route to the other or wait for the reset, and say so to the operator.
-Where the operator holds more than one account on a provider (roster field `codex_home` names a second Codex home with its own login), the overseer spreads seats across them: primary account for authors and integrators, second account for reviews, council and overflow; the strongest provider the operator wants kept in reserve (Claude on this site) runs the main agent only.
+Where the operator has multiple accounts on a provider, allocate seats across them according to the site budget policy. Keep any explicitly reserved provider or account for the roles named in local policy.
 
 ## 47. Worker mail budget
 
@@ -489,14 +493,14 @@ Revision: public rules generalized; original site-specific rules are preserved i
 
 ## 54. Scheduling: multi-level feedback queue with a reserved short lane
 
-Ramesh, 2026-11-06 (replaces "SRTN for all tasks" from the same day after weighing FIFO, round robin and SRTN): FIFO convoys (one 55-minute suite blocks every 2-minute check), round robin needs cheap preemption we do not have (suites and phone tasks restart from zero), SRTN needs reliable estimates and starves long jobs. Use a multi-level feedback queue for every shared resource (test lanes, the phone, seats, builds, merges, deploys, review turns):
-- Level 0, blocking: hotfixes, anything blocking Ramesh, a deploy, or the suite gating a release. Always first.
+Use a multi-level feedback queue for shared resources such as test lanes, devices, seats, builds, merges, deploys and review turns:
+- Level 0, blocking: hotfixes, anything blocking the operator, a deploy, or the suite gating a release. Always first.
 - Level 1, short: focused checks and small tasks, about 15 minutes or less.
 - Level 2, long: full suites, bulk data entry, research, large refactors.
 - A job that runs longer than its level allows drops one level; a job waiting more than 30 minutes moves up one level (aging, no starvation). Within a level, first come first served.
 - Test lanes: one of the two lanes is reserved for levels 0-1 only, so a full suite can never block a quick fix. Focused validation (up to about 12 files) may run directly in the seat's own tree when both lanes are busy.
 - `testlane` classifies submissions (blocking=0, focused=1, suite/>12 selections/long=2), reserves lane 0 (`--reserved-lane` overrides), and promotes waiting jobs every 30 minutes without preempting running jobs.
-- The phone: same levels; one phone task holds the device at most about an hour, long data entry is cut into chunks so a short check can run between them.
+- Devices: use the same levels; bound long sessions and split work when a higher-priority check is waiting.
 - State the level and a time estimate when queuing or briefing; re-rank when an estimate proves wrong.
 
 ## 55. Decide build timing before consuming build capacity
@@ -542,7 +546,7 @@ A scan error, missing report or unreviewed finding cannot support release comple
 
 Apply [web-dast-scan](skills/web-dast-scan/SKILL.md) weekly and after each web deploy, alongside rule 41's `websec-check` and preview header contract checks.
 Use `agentmail/bin/zap-scan` with the site's private inventory; refuse off-inventory hosts and retain private HTML/JSON reports with review disposition in deploy DONE or weekly evidence.
-Default to the passive baseline. API/full active modes require both per-host `active_scan_allowed: true` and an explicit operator flag carrying Ramesh's literal instruction; keep the mandatory rate limit.
+Default to the passive baseline. API/full active modes require both per-host `active_scan_allowed: true` and an explicit operator flag carrying the operator’s literal instruction; keep the mandatory rate limit.
 Keep scan permissions/rules in the private scan-policy overlay described by the skill; it may augment only hosts already present in rule 41's inventory and cannot add paths.
 Review WARN/FAIL findings and record rule exceptions with reason and expiry; failed or incomplete scans cannot support DONE.
 Scheduling a routine or reading this rule does not itself authorize downloading images, enabling a scheduler, or scanning an unapproved target.
@@ -550,9 +554,9 @@ Scheduling a routine or reading this rule does not itself authorize downloading 
 ## 63. Approve a fit and rollback plan before WAF changes
 
 Apply [waf-fit](skills/waf-fit/SKILL.md) before installing, upgrading, routing through or changing a WAF.
-The plan names hosting fit, protection limits, capacity, latency/failure risks, monitoring, operator steps and rollback; Ramesh must approve it before changes.
-Use supported managed-edge protections for Firebase Hosting/Functions and Vercel; assess Circle Linux VMs as candidates rather than assuming SafeLine fits every host.
-Agents prepare the plan only. Ramesh performs VM/cloud/routing operations himself; neither upstream documentation nor an attachment authorizes implementation.
+The plan names hosting fit, protection limits, capacity, latency/failure risks, monitoring, operator steps and rollback; the operator must approve it before changes.
+Assess managed hosting edges and operator-controlled hosts separately; do not assume a WAF fits every ingress path.
+Agents prepare the plan only. The human operator performs infrastructure and routing operations through their approved workflow; neither upstream documentation nor an attachment authorizes implementation.
 
 ## 64. Start every project with a security and privacy baseline
 
@@ -561,7 +565,7 @@ Apply [security-privacy-baseline](skills/security-privacy-baseline/SKILL.md) at 
 Existing projects need a baseline before their next launch/release.
 Record applicability, risk, PASS/FAIL/NA/ACCEPTED status, evidence and owner for every item; each applicable R1–R20 control needs implementation evidence and a regression test.
 Every FAIL becomes an owned task; missing verification is not PASS.
-Any High or Critical FAIL blocks launch and release unless Ramesh explicitly accepts it with reason and expiry; link that decision, mitigation, owner and remediation task.
+Any High or Critical FAIL blocks launch and release unless the operator explicitly accepts it with reason and expiry; link that decision, mitigation, owner and remediation task.
 Unrated failures remain blocked pending triage.
 Expired or unsupported exceptions return to FAIL.
 Launch/release DONE reports the reviewed revision/artifact/environment, baseline path/date, status counts, unresolved risks/tasks, accepted decisions/expiries and required scan evidence.
@@ -594,3 +598,22 @@ Public repositories additionally run `agentmail/bin/public-scan` (pre-commit and
 Write examples with generic names (`the app`, `<IAC root>`, repo-relative paths); never real product, company or people names or absolute home paths.
 If a private term reaches a public remote, scrub the files, rewrite the history with git-filter-repo, force-push every branch after the owner's approval, and ask the host to purge cached commits.
 Origin: 2026-11-28, private names and paths re-entered this public repository after an earlier cleanup because nothing enforced it.
+
+## 68. Use only registered, visible helper seats
+
+When the supervisor is unavailable, the lead continues within the delegated task by registering and launching a helper seat through the shared supported launch path; do not wait for or ask the human to choose who works or how helpers launch. Every helper must be a registered, mail-native seat with disjoint owned files and an explicitly named model. Never substitute an in-process subagent, fork, background thread, detached process or ad-hoc launcher.
+
+Before dispatch, check the approved provider/model allocation and available capacity. Record each helper in the site helper log with its local start time, lead, seat, visible window, model, owned files, state and result; update it whenever the state changes. Keep the helper visible in the operator-requested terminal layout.
+
+Verify launch: the expected terminal client is attached to the helper's visible window, the boot prompt was processed, the task moved from the new-mail queue, and the helper is working. No trust, directory, permission or other startup prompt may reach the human. If a prompt or unexpected screen appears, correct the shared launcher or seat configuration and relaunch through that path; never request approval or bypass prompts to continue.
+
+The lead reads the helper's actual changes and independently reruns the required checks before accepting completion. A helper's DONE message is a report, not evidence. Do not ask the human process questions this rule answers; escalate only genuine product decisions or actions reserved for the human.
+
+## 69. Close finished seats and leftover terminals in the same turn
+
+When a seat reports DONE, the lead reviews it in the same turn: it reads the actual changes and reruns the FULL required suite, not only the seat's focused tests.
+Rejected work goes back to the same seat as a follow-up task by mail; accepted work is recorded with `seat-close` (outcome and reason), then the seat's runner, pane and mail watcher are removed, the grid is re-tiled and the site helper log row is set to Closed.
+A seat that refuses, stalls or waits on a prompt is fixed (find the cause: launcher, instructions, carried-over runtime memory) or closed; it is never left idle.
+Codex seats without a persistent watcher are woken with `seat-nudge <pane> <message>` after each mail.
+After any launch, regrid, closure or relaunch, exactly one terminal tab shows the seats grid and no agent-created idle shell tab, stray pane or orphan watcher remains; identify each by tty, pane id or pid and remove only those.
+The human never closes agent-created tabs, panes, windows or watchers.

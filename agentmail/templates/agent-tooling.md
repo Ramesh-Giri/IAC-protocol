@@ -80,7 +80,7 @@ gold-plating finished phases and never started the last one.) When you launch on
 Adopt its investigation, gate-integrity, READY, flaky-ledger and SPEND practices through IAC rules 45, 47, 48 and 52.
 Use [FLAKY_LEDGER.md](FLAKY_LEDGER.md) for each project's rerun history.
 Enable only the skills the role needs, retain the site's existing design system, and follow its browser and cloud restrictions.
-The Aureus recommendation is deliberately narrower than the portable catalog: careful, freeze and investigate, with test-audit and modernize used once for a named task.
+The <project> recommendation is deliberately narrower than the portable catalog: careful, freeze and investigate, with test-audit and modernize used once for a named task.
 
 ## Supporting AXI tools (dependencies of the above / of firstmate)
 `tasks-axi` (backlog), `quota-axi` (quota-aware dispatch data),

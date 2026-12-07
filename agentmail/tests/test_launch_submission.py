@@ -41,21 +41,21 @@ class LaunchSubmissionTests(unittest.TestCase):
     def test_gate_uses_roster_codex_home_account(self):
         gate = runpy.run_path(str(BIN / "agentmail-launch"))["_launch_gate_problems"]
         seat = {"id": "fixture", "role": "child", "runtime": "codex-cli",
-                "codex_home": "~/.codex-ramesh"}
+                "codex_home": "~/.codex-alt"}
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory) / "cache.json"
             cache.write_text(json.dumps({"checked_at": time.time(),
-                                         "weekly_pct_left": {"codex": 0, "codex-ramesh": 70}}))
+                                         "weekly_pct_left": {"codex": 0, "codex-alt": 70}}))
             with patch.dict(gate.__globals__, HEADROOM_CACHE=str(cache)):
-                for home in ("~/.codex-ramesh", "/fixture/.codex-ramesh/"):
+                for home in ("~/.codex-alt", "/fixture/.codex-alt/"):
                     self.assertEqual(gate([dict(seat, codex_home=home)], ""), [])
                 expected = ("fixture: codex weekly headroom is 0% (< 20%); route to the other "
                             "provider or pass --override-headroom with the operator's word")
                 self.assertEqual(gate([dict(seat, codex_home="~/.codex")], ""), [expected])
                 self.assertEqual(gate([dict(seat, codex_home=None)], ""), [expected])
                 cache.write_text(json.dumps({"checked_at": time.time(),
-                                             "weekly_pct_left": {"codex": 70, "codex-ramesh": 0}}))
-                self.assertEqual(gate([seat], ""), [expected.replace("codex weekly", "codex-ramesh weekly")])
+                                             "weekly_pct_left": {"codex": 70, "codex-alt": 0}}))
+                self.assertEqual(gate([seat], ""), [expected.replace("codex weekly", "codex-alt weekly")])
                 self.assertEqual(gate([seat], "operator instruction"), [])
 
     def test_run_emits_queued_or_error_with_pipe_or_file(self):

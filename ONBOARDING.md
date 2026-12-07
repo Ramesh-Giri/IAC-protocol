@@ -10,10 +10,10 @@ The workspace owner supplies the real inventory through an approved private chan
    That handoff identifies the product owner, technical owner, design counterpart, QA contact and release operator by role.
    It also supplies current project instructions, deployment runbooks and approved work.
    Repository access, team-mail membership, production access and implementation authority are separate grants.
-2. Request the accounts your assigned projects need: GitHub, Firebase/Google Cloud, Vercel, npm/GitHub Packages, Android Play Console, the design asset library and QA test accounts.
+2. Request the accounts your assigned projects need: source control, hosting/cloud, package registry, mobile distribution, design assets and QA test accounts.
    Apple Developer/App Store access is only needed for active iOS work.
    Request secret provisioning through the owner; never put credentials in onboarding docs, manifests or mail.
-3. Install Git, Python 3.9+, `gh`, Node via `fnm`, npm/pnpm as project lockfiles require, Flutter/Dart, Android Studio with JBR/Java, Firebase CLI, `tmux`, `treehouse`, Claude Code and Codex.
+3. Install Git, Python 3.9+, `gh`, Node via `fnm`, npm/pnpm as project lockfiles require, Flutter/Dart, Android Studio with JBR/Java, project-specific platform tools, `tmux`, `treehouse`, Claude Code and Codex.
    Match project-pinned versions; machine-global skills/plugins require separate installation from this clone.
    See the [tool catalog](agentmail/templates/agent-tooling.md).
    Sign in as yourself; under the human-only cloud policy, cloud authentication and operations are performed by the designated human.
@@ -82,8 +82,7 @@ The integrator's role does not itself grant filesystem or host capabilities.
 One task ID belongs to one author/reviewer seat; the integrator is the standing exception.
 Preserve work and return leases only after integration or a durable handoff makes release safe.
 
-For the reference macOS layout, all seat panes and `fleet-holder` appear together in one viewed `fleet:1` window named `seats`.
-The main stays in the human's own terminal.
+Use the site's configured visible terminal layout for seats and the main agent.
 Verify the actual displayed client window, captured pane identity, working state and task ACK after launch; a detached process or typed-but-unsent prompt is insufficient.
 Use [SUPERVISOR_BOOTSTRAP.md](agentmail/SUPERVISOR_BOOTSTRAP.md) and rules 9-22/30 for host checks and runtime-specific launch arguments.
 Legacy site-specific launch scripts need review before reuse; see the [gap report](agentmail/ONBOARDING_GAP_REPORT.md).
@@ -115,7 +114,7 @@ A changed shared dependency can affect handlers whose own source did not change.
 Verify any deploy-diff helper exists and is reviewed; otherwise document the manual closure check.
 A merge is not a deployment: verify the owner's configured source repository/branch, Git-author access and the actual served build after release.
 
-Under the human-only cloud policy, agents never execute GCP operations, including read-only discovery, authentication, SSH or equivalent SDK/API/CI wrappers.
+Under the human-only cloud policy, agents never execute cloud infrastructure operations, including read-only discovery, authentication, remote-shell access or equivalent SDK/API/CI wrappers.
 The designated human opens the cloud console/VM session and performs deployments, secret provisioning, Remote Config publication and store submission.
 Agents supply complete TYPE-THIS instructions with execution location, expected result, stop conditions and rerun behavior.
 General proceed/deploy wording does not override that execution ban.

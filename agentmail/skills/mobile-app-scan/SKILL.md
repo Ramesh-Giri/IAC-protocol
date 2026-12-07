@@ -6,7 +6,7 @@ description: Run the local MobSF Android release gate before a store upload, rev
 # Android release scan
 
 Apply rule 61 before every store upload. Read the roster and release task first: this skill grants no permission to build, download images, upload to a store, fix application code, or use an online scanner.
-The release owner supplies the artifact; on Ramesh's site only the overseer schedules the heavy build.
+The release owner supplies the artifact; follow the site's configured build-capacity and scheduling policy.
 
 Link the release scan and reviewed findings to the project's [security-privacy-baseline](../security-privacy-baseline/SKILL.md) under rule 64.
 Also verify legacy-crypto removal, Firebase/Google key restrictions and named trackers in the privacy policy; MobSF alone does not close those rows or the full checklist.
@@ -14,8 +14,8 @@ Also verify legacy-crypto removal, Firebase/Google key restrictions and named tr
 ## Run and review
 
 1. Record the release commit, package, build name/number, and APK/AAB SHA-256 in the release evidence. Prefer the **release APK from the same commit, flavor, defines, signing setup and version as the store AAB**. A dev APK is supplementary evidence, not the release gate.
-   On 2026-11-24 the overseer's real MobSF 4.6.9 run accepted an AAB but failed at `/api/v1/scan`. Upload support does not establish successful AAB analysis. Do not silently substitute a dev APK, build another app, or call a failed scan clean.
-2. After Ramesh approves the download, the overseer runs the pinned pull below. The wrapper never pulls, installs, starts Docker Desktop, changes restart policies, or uses a remote Docker context.
+   An archive upload accepted by a scanner does not establish successful analysis. Confirm a complete report for the exact release artifact; do not silently substitute a development build or call a failed scan clean.
+2. After the operator approves the download, the overseer runs the pinned pull below. The wrapper never pulls, installs, starts Docker Desktop, changes restart policies, or uses a remote Docker context.
 
    ```sh
    docker --host unix:///var/run/docker.sock pull opensecurity/mobile-security-framework-mobsf:v4.6.9

@@ -23,7 +23,7 @@ import argparse, json, os, re, subprocess, time
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--window", default=os.environ.get("IAC_FLEET_WINDOW", "fleet:seats"))
+ap.add_argument("--window", default=f"{os.environ.get('IAC_GRID_SESSION', 'fleet')}:{os.environ.get('IAC_GRID_WINDOW', 'seats')}")
 ap.add_argument("--root", default=os.environ.get("AGENTMAIL_DIR", str(Path(__file__).resolve().parents[2] / ".agent-mail")))
 ap.add_argument("--overseer", default=os.environ.get("IAC_MAIN_SEAT"))
 ap.add_argument("--idle", type=int, default=2)
@@ -82,11 +82,11 @@ def hygiene():
         print(f"HIDDEN no terminal is attached to session {session}: the operator sees no seats (open agentmail/bin/fleet-attach-fleet.command)", flush=True)
     elif target and all(w != target for _, w in views):
         print(f"HIDDEN the attached terminal shows another window, not {a.window}: join the seats into the viewed window or select-window", flush=True)
-    for line in sh("tmux", "list-panes", "-t", a.window, "-F", "#{pane_id}|#{pane_title}").splitlines():
-        pane, _, title = line.partition("|")
-        title = re.sub(r"^[^A-Za-z0-9]+", "", title).strip()
-        if title != "fleet-holder" and not os.path.isdir(os.path.join(a.root, title)):
-            print(f"STRAY-PANE {pane} title={title!r} in {a.window}: not a seat or the holder; kill it if nothing needs it", flush=True)
+    for line in sh("tmux", "list-panes", "-t", a.window, "-F", "#{pane_id}|#{@seat}|#{pane_title}").splitlines():
+        pane, seat, title = (line.split("|", 2) + [""])[:3]
+        seat = seat or re.sub(r"^[^A-Za-z0-9]+", "", title).strip()
+        if seat and not os.path.isdir(os.path.join(a.root, seat)):
+            print(f"STRAY-PANE {pane} seat={seat!r} in {a.window}: not a roster seat", flush=True)
     for line in sh("pgrep", "-fl", "mail-watch").splitlines():
         m = re.search(r"mail-watch (\S+)", line)
         if m and m.group(1) != a.overseer and not runner_alive(m.group(1)):
@@ -106,11 +106,11 @@ while True:
         hygiene()
         last_hygiene = now
     current = set()
-    for line in sh("tmux", "list-panes", "-t", a.window, "-F", "#{pane_id}|#{pane_title}").splitlines():
-        pane, _, title = line.partition("|")
+    for line in sh("tmux", "list-panes", "-t", a.window, "-F", "#{pane_id}|#{@seat}|#{pane_title}").splitlines():
+        pane, seat, title = (line.split("|", 2) + [""])[:3]
         # Claude Code retitles its pane with a status glyph ("✳ <seat>", or a spinner
         # while working). Strip status prefixes before matching the seat's maildir.
-        title = re.sub(r"^[^A-Za-z0-9]+", "", title).strip()
+        title = seat or re.sub(r"^[^A-Za-z0-9]+", "", title).strip()
         if not title or not os.path.isdir(os.path.join(a.root, title)):
             continue
         current.add(title)

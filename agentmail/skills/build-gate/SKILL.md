@@ -10,13 +10,13 @@ Read the [shared seat boundaries](../README.md#shared-seat-boundaries) and IAC r
 Treat this gate as a scheduling decision, never as permission to deploy.
 
 1. Identify the task, exact input revision, dirty patch fingerprint if applicable, artifact, affected platforms, and authorized build owner.
-   Map each changed behavior to a focused check, a negative case, and any check that requires the final artifact or Ramesh's hands.
+   Map each changed behavior to a focused check, a negative case, and any check that requires the final artifact or the operator’s hands.
    Distinguish compilation from observed behavior; a successful build alone cannot prove the feature works.
 2. Finish the focused checks first, through the configured `testlane` when required.
    Batch only ready changes already inside the accepted outcome; do not open adjacent work to fill a build.
    Keep required failing or missing evidence visible.
 3. Check the existing queue and owned jobs before submitting anything.
-   On Ramesh's Mac allow one heavy build at a time, even if two test lanes exist.
+   Follow the site's configured host and build-capacity limits, even if multiple test lanes exist.
    Children do not start heavy local builds; the overseer arranges one combined build per cleared merge through the authorized integration/build seat.
    State priority level 0, 1 or 2 and an estimate; preserve the short lane under rule 54.
    Use only runner command forms accepted by the installed helper's help.
@@ -31,5 +31,5 @@ Treat this gate as a scheduling decision, never as permission to deploy.
    Keep post-build behavior and manual checks separate from build success.
 
 Return one short mail: decision, input identity, checks completed, remaining checks, queue/job identity, owner and release condition.
-For cloud/deployment work, prepare a source-bound TYPE-THIS packet for Ramesh; never execute cloud commands, APIs, authentication, SSH or deployments.
+For cloud/deployment work, prepare a source-bound TYPE-THIS packet for the operator; never execute cloud commands, APIs, authentication, SSH or deployments.
 Pass completed evidence to [acceptance-gate](../acceptance-gate/SKILL.md).

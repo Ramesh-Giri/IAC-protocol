@@ -38,7 +38,7 @@ def main() -> int:
     since_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0))
 
     roster = json.load(open(os.path.join(root, "roster.json"))).get("agents", {})
-    parent = next((k for k, v in roster.items() if v.get("role") == "parent"), "overseer-ramesh")
+    parent = next((k for k, v in roster.items() if v.get("role") == "parent"), "parent")
     launched = [k for k, v in roster.items()
                 if v.get("active_at") and time.mktime(time.strptime(v["active_at"][:19], "%Y-%m-%dT%H:%M:%S")) + time.timezone >= t0]
     effort = collections.Counter(roster[k].get("effort") for k in launched)

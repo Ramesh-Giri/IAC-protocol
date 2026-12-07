@@ -237,7 +237,7 @@ Context is optional, not a mandatory framework or an application scaffold.
 
 Give your existing coding agent this prompt:
 
-> Clone and set up IAC from https://github.com/Ramesh-Giri/IAC-protocol.
+> Clone and set up IAC from <IAC_REPOSITORY_URL>.
 > Read its README and follow agentmail/SETUP_PROMPT.md. Ask me where to put
 > the workspace and what to name it before cloning. Then ask whether I'm
 > creating new projects or bringing existing ones, whether I want project

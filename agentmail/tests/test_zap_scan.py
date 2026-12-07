@@ -84,7 +84,7 @@ class ZAPTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 args = self.args + ["--mode", mode]
                 if mode != "baseline":
-                    args += ["--ramesh-instruction", "Run this scan on example.com"]
+                    args += ["--operator-instruction", "Run this scan on example.com"]
                 if mode == "api":
                     args += ["--api-path", "/openapi.json"]
                 self.assertEqual(self.invoke(args)[0], 0)
@@ -176,14 +176,14 @@ class ZAPTests(unittest.TestCase):
 
     def test_active_needs_both_permissions(self):
         for mode in ("api", "full"):
-            for allowed, instruction in ((False, None), (True, None), (False, "Ramesh said scan example.com")):
+            for allowed, instruction in ((False, None), (True, None), (False, "the operator said scan example.com")):
                 self.entry["active_scan_allowed"] = allowed
                 self.save()
                 args = self.args + ["--mode", mode]
                 if mode == "api":
                     args += ["--api-path", "/openapi.json"]
                 if instruction:
-                    args += ["--ramesh-instruction", instruction]
+                    args += ["--operator-instruction", instruction]
                 self.assertEqual(self.invoke(args)[0], 2)
                 self.assertFalse(self.calls)
 
@@ -191,24 +191,24 @@ class ZAPTests(unittest.TestCase):
         for allowed, instruction in (("true", "approved"), (1, "approved"), (True, "  ")):
             self.entry["active_scan_allowed"] = allowed
             self.save()
-            self.assertEqual(self.invoke(self.args + ["--mode", "full", "--ramesh-instruction", instruction])[0], 2)
+            self.assertEqual(self.invoke(self.args + ["--mode", "full", "--operator-instruction", instruction])[0], 2)
             self.assertFalse(self.calls)
 
     def test_active_full_records_instruction_and_bounded_rate(self):
         self.entry["active_scan_allowed"] = True
         self.save()
         instruction = "Run full scan on example.com at one request per second."
-        self.assertEqual(self.invoke(self.args + ["--mode", "full", "--ramesh-instruction", instruction])[0], 0)
+        self.assertEqual(self.invoke(self.args + ["--mode", "full", "--operator-instruction", instruction])[0], 0)
         run = next(a for a, _ in self.calls if a[1] == "run")
         self.assertIn("zap-full-scan.py", run)
         s = json.loads(next((self.root / "reports").rglob("summary.json")).read_text())
-        self.assertEqual(s["ramesh_instruction"], instruction)
+        self.assertEqual(s["operator_instruction"], instruction)
         self.assertEqual(s["requests_per_second"], 1)
 
     def test_api_spec_must_be_inventory_path_and_overrides_server(self):
         self.entry["active_scan_allowed"] = True
         self.save()
-        args = self.args + ["--mode", "api", "--ramesh-instruction", "Run API scan example.com"]
+        args = self.args + ["--mode", "api", "--operator-instruction", "Run API scan example.com"]
         for p in (None, "/not-listed.json", "https://evil.test/spec", "//evil.test/spec"):
             self.assertEqual(self.invoke(args + (["--api-path", p] if p else []))[0], 2)
             self.assertFalse(self.calls)
@@ -329,7 +329,7 @@ class ZAPTests(unittest.TestCase):
         policy.write_text(json.dumps({"web_hosts": [{"host": "example.com", "active_scan_allowed": True,
                                                    "zap_rules": {"10020": {"action": "IGNORE", "reason": "Owner accepted", "expires": "2099-01-01"}}}]}))
         code, _ = self.invoke(self.args + ["--scan-policy", str(policy), "--mode", "full",
-                                          "--ramesh-instruction", "Run full scan on example.com"])
+                                          "--operator-instruction", "Run full scan on example.com"])
         self.assertEqual(code, 0)
         self.assertEqual(self.inventory.read_bytes(), original)
         summary = json.loads(next((self.root / "reports").rglob("summary.json")).read_text())
@@ -354,7 +354,7 @@ class ZAPTests(unittest.TestCase):
     def test_default_policy_is_discovered_beside_inventory(self):
         policy = self.root / "websec-scans.local.json"
         policy.write_text(json.dumps({"web_hosts": [{"host": "example.com", "active_scan_allowed": True}]}))
-        self.assertEqual(self.invoke(self.args + ["--mode", "full", "--ramesh-instruction", "Run full scan on example.com"])[0], 0)
+        self.assertEqual(self.invoke(self.args + ["--mode", "full", "--operator-instruction", "Run full scan on example.com"])[0], 0)
 
     def test_explicit_missing_policy_refuses_before_docker(self):
         self.assertEqual(self.invoke(self.args + ["--scan-policy", str(self.root / "missing.json")])[0], 2)

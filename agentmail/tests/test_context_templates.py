@@ -142,7 +142,7 @@ class ContextTemplates(unittest.TestCase):
         rules = (BASE / "OPERATIONAL_RULES.md").read_text()
         self.assertEqual(len(re.findall(r"^## 64\.", rules, re.M)), 1)
         rule = rules.split("## 64.", 1)[1]
-        self.assertIn("Ramesh", rule)
+        self.assertIn("the operator", rule)
         self.assertIn("reason and expiry", rule)
         self.assertIn("blocks launch", rule)
         index = (BASE / "skills" / "README.md").read_text()

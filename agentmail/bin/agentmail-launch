@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""agentmail-launch - start every seat in the roster, one named terminal each,
+"""agentmail-launch - start roster seats in named terminals or one tmux grid,
 with the model and permission mode that seat was assigned.
 
-    agentmail-launch [--all | --seat ID ...] [--overseer] [--apply]
+    agentmail-launch [--all | --seat ID ...] [--overseer] [--apply] [--regrid]
                      [--terminal auto|terminal|iterm|tmux|print] [-d MAIL_DIR]
 
 DRY RUN BY DEFAULT. It prints the exact command it would run for each seat and
@@ -21,8 +21,8 @@ WHAT IT GUARANTEES
     * Each child launches in ITS OWN home directory, with the model the roster
       assigned it — the roster is intent, and this is what turns intent into
       the process the dashboard will later observe.
-    * Each terminal is named after its seat, because seven identical windows
-      is how people end up typing into the wrong agent.
+    * tmux launches share one tiled grid window; each pane carries a stable
+      @seat label that runtime title changes cannot overwrite.
     * The first thing every child is told is to arm its mail watcher. A seat
       that skips this looks alive and is deaf, which is the most common fault
       in a new network.
@@ -223,7 +223,7 @@ def find_mail_root(start: str) -> str | None:
         d = parent
 
 
-def _resend_boot_if_idle(window: str, prompt: str, wait: int = 12) -> bool:
+def _resend_boot_if_idle(pane: str, prompt: str, wait: int = 12) -> bool:
     """Submit the boot prompt if the freshly-launched pane is sitting idle.
 
     An agent CLI handed its instruction as argv does not always execute it; the
@@ -234,21 +234,44 @@ def _resend_boot_if_idle(window: str, prompt: str, wait: int = 12) -> bool:
     Use the same capture and trust guards for literal text and subsequent keys.
     """
     try:
-        return _submit_until_working(window, boot_prompt=prompt, capture_tries=wait)
+        return _submit_until_working(pane, boot_prompt=prompt, capture_tries=wait)
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-# Exact cwd supplied to spawn, keyed by its unchanged tmux target.
+# Exact cwd supplied to spawn, keyed by the stable tmux pane id.
 _LAUNCH_CWDS: dict[str, str] = {}
 
 
-def _startup_folder_matches(pane: str, cwd: str | None) -> bool:
+_CODEX_FOLDER_ACCESS_TEXT = (
+    "Trust this folder? Codex can read, edit, and run files here, "
+    "subject to your permission settings."
+)
+
+
+def _startup_folder_kind(pane: str, cwd: str | None) -> str | None:
     # Preserve every path byte, including leading/trailing whitespace.
     lines = [line for line in pane.splitlines() if line.strip()]
-    return bool(cwd and len(lines) in (3, 5) and lines[0].lower() == "trust this folder?"
-                and lines[-1].lower() == "trust and continue" and lines[1] == cwd
-                and (len(lines) == 3 or (lines[2].lower() == "repository root:" and lines[3] == cwd)))
+    if not cwd:
+        return None
+    if (len(lines) in (3, 5) and lines[0].lower() == "trust this folder?"
+            and lines[-1].lower() == "trust and continue" and lines[1] == cwd
+            and (len(lines) == 3 or (lines[2].lower() == "repository root:" and lines[3] == cwd))):
+        return "legacy"
+    # Current Codex Folder access screen. Require the complete visible prompt,
+    # exact registered home, and the first choice still selected; partial or
+    # wrapped captures are deliberately left for a human to inspect.
+    if (len(lines) == 6 and lines[0] == "Folder access" and lines[1] == cwd
+            and lines[2] == _CODEX_FOLDER_ACCESS_TEXT
+            and lines[3] == "> 1. Trust and continue"
+            and lines[4] == "  2. Back to Agent Command Center"
+            and lines[5] == "enter continue - esc back"):
+        return "codex"
+    return None
+
+
+def _startup_folder_matches(pane: str, cwd: str | None) -> bool:
+    return _startup_folder_kind(pane, cwd) is not None
 
 
 # Known idle suffixes only; a glyph by itself never proves input readiness.
@@ -258,6 +281,10 @@ _IDLE_SCREENS = {
     "codex-modern": (r"› (?P<text>.+)",
                      r"GPT-\d+(?:\.\d+)*(?:-[A-Za-z0-9]+)* (?:low|medium|high|xhigh|max)(?: fast)? · (?:~|/).+ · .+",
                      r"\? for shortcuts(?:\s+⚠ [1-9]\d* warnings? · f2 to view)?"),
+}
+_STARTUP_TIPS = {
+    "└ Tip: Press ⌃t to open the full transcript.",
+    "└ Tip: When goals are enabled, use /goal to set or inspect the objective for a long-running task.",
 }
 
 
@@ -285,10 +312,12 @@ def _startup_state(pane: str, prompt: str | None = None) -> str:
                    for pattern, line in zip(patterns, lines[-len(patterns):])]
         if all(matches):
             above = lines[:-len(patterns)]
-            if above and above[-1].strip() == "└ Tip: Press ⌃t to open the full transcript.":
-                above = above[:-1]
-            if above and (activity := _startup_activity(above[-1])):
-                return activity
+            while above and above[-1] in _STARTUP_TIPS:
+                above.pop()
+            for index in range(len(above) - 1, -1, -1):
+                activity = _startup_activity(above[index])
+                if activity and all(line in _STARTUP_TIPS for line in above[index + 1:]):
+                    return activity
             # Only a complete turn-ending marker separates prior transcript from idle.
             if above and not re.fullmatch(r"Worked for \d+[hms](?: \d+[hms])*(?: • \d{1,2}:\d{2})?",
                                           above[-1].strip()):
@@ -306,7 +335,7 @@ def _startup_idle_matches(pane: str, prompt: str | None = None) -> bool:
     return _startup_state(pane, prompt) in ("idle", "pending")
 
 
-def _submit_until_working(window: str, tries: int = 4, *,
+def _submit_until_working(pane: str, tries: int = 4, *,
                           boot_prompt: str | None = None, capture_tries: int = 16) -> bool:
     """Press Enter until the pane shows the agent working.
 
@@ -321,50 +350,55 @@ def _submit_until_working(window: str, tries: int = 4, *,
     import time
     folder_selected = False
     pending_prompt = boot_prompt
+    target = pane
     for _ in range(tries):
         time.sleep(2)
         submitted = False
         # One guard for every capture, before and after submitting the prompt.
         for _ in range(capture_tries):
             try:
-                capture = subprocess.run(["tmux", "capture-pane", "-p", "-t", window],
+                capture = subprocess.run(["tmux", "capture-pane", "-p", "-t", target],
                                          capture_output=True, text=True, timeout=10)
-                pane = capture.stdout if capture.returncode == 0 else ""
+                screen = capture.stdout if capture.returncode == 0 else ""
             except (OSError, subprocess.SubprocessError):
-                pane = ""
-            if not pane or not pane.strip():
+                screen = ""
+            if not screen or not screen.strip():
                 folder_selected = False
                 time.sleep(1)
                 continue  # Unknown readiness must never result in a key press.
-            folder_matches = _startup_folder_matches(pane, _LAUNCH_CWDS.get(window))
-            state = _startup_state(pane, pending_prompt)
-            if not folder_matches:
+            folder_kind = _startup_folder_kind(screen, _LAUNCH_CWDS.get(target))
+            state = _startup_state(screen, pending_prompt)
+            if not folder_kind:
                 folder_selected = False
-            if folder_matches:
+            if folder_kind == "codex":
+                if not folder_selected:
+                    subprocess.run(["tmux", "send-keys", "-t", target, "Enter"], timeout=10)
+                    folder_selected = True
+            elif folder_kind == "legacy":
                 # Select and confirm on separate successful captures, guarding both keys.
                 action = "Enter" if folder_selected else "Home"
-                subprocess.run(["tmux", "send-keys", "-t", window, action], timeout=10)
+                subprocess.run(["tmux", "send-keys", "-t", target, action], timeout=10)
                 folder_selected = action == "Home"
             elif state == "working":
                 return True
             elif state == "compacting":
                 pass
             elif state == "unknown" or (state == "idle" and boot_prompt is None and pending_prompt is not None):
-                tail = pane.rstrip().splitlines()[-3:]
-                print(f"WARNING: {window.rsplit(':', 1)[-1]}: unknown startup screen; "
-                      f"hooks stay human-only; last 3 lines: {tail!r}", file=sys.stderr)
+                tail = screen.rstrip().splitlines()[-3:]
+                print(f"WARNING: {target}: unknown startup screen; no keys sent; "
+                      f"last 3 lines: {tail!r}", file=sys.stderr)
                 return False
             elif boot_prompt is not None:
                 if state == "idle":
-                    subprocess.run(["tmux", "send-keys", "-t", window, "-l", boot_prompt],
+                    subprocess.run(["tmux", "send-keys", "-t", target, "-l", boot_prompt],
                                    check=True, timeout=10)
                 boot_prompt = None  # Recapture and recheck readiness before pressing Enter.
             elif not submitted:
                 # shortcut: capture and key delivery are separate; atomic readiness needs runtime support.
-                subprocess.run(["tmux", "send-keys", "-t", window, "Enter"], timeout=10)
+                subprocess.run(["tmux", "send-keys", "-t", target, "Enter"], timeout=10)
                 submitted = True
             time.sleep(1)
-    print(f"WARNING: {window}: startup readiness unknown after {tries} attempts; trust withheld",
+    print(f"WARNING: {target}: startup readiness unknown after {tries} attempts; trust withheld",
           file=sys.stderr)
     return False
 
@@ -376,6 +410,9 @@ def _self_check_startup_trust() -> None:
 
     cwd = "/tmp/launchtrust-fixture"
     folder = lambda path: f"Trust this folder?\n{path}\nTrust and continue"
+    codex_folder = lambda path: ("Folder access\n" + path + "\n" + _CODEX_FOLDER_ACCESS_TEXT
+                                 + "\n> 1. Trust and continue\n  2. Back to Agent Command Center"
+                                 + "\nenter continue - esc back")
     row = "claude-mem@claude-mem-local:hooks/codex-hooks.json:pre_tool_use:0:0 sha256:" + "a" * 64
     listing = f"5 hooks need review\n{row}\nt trust all"
     rejected = [
@@ -408,6 +445,12 @@ def _self_check_startup_trust() -> None:
         "────────\n❯\n────────", "›\n? for shortcut",
         "Previous status: esc to interrupt", "esc to interrupt\nnormal idle prompt",
         "The prompt mentions esc to interrupt",
+        codex_folder(cwd + "-other"), codex_folder(cwd + "/child"),
+        codex_folder(cwd).replace("subject to your permission settings.", "subject to your permission settings. Extra"),
+        codex_folder(cwd).replace("> 1. Trust and continue", "  1. Trust and continue"),
+        codex_folder(cwd).replace("enter continue - esc back", "enter continue - esc bac"),
+        codex_folder(cwd) + "\nAdditional warning",
+        "Folder access\n" + cwd + "\n" + _CODEX_FOLDER_ACCESS_TEXT[:35],
     ]
     claude = "────────\n❯\n────────\n  ? for shortcuts\n"
     codex = "› \n\n  ? for shortcuts\n"
@@ -420,6 +463,18 @@ def _self_check_startup_trust() -> None:
         def run(args, **kwargs):
             nonlocal index, last_key_capture, fresh
             assert args[:1] == ["tmux"], args
+            if args[1:2] == ["has-session"]:
+                return subprocess.CompletedProcess(args, 0, stdout="")
+            if args[1:2] == ["list-windows"]:
+                return subprocess.CompletedProcess(args, 0, stdout="grid\n")
+            if args[1:2] == ["split-window"]:
+                return subprocess.CompletedProcess(args, 0, stdout="%fixture\n")
+            if args[1:2] in (["set-option"], ["select-layout"]):
+                return subprocess.CompletedProcess(args, 0, stdout="")
+            if args[1:2] == ["display-message"]:
+                return subprocess.CompletedProcess(args, 0, stdout="@grid\n")
+            if args[1:2] == ["list-clients"]:
+                return subprocess.CompletedProcess(args, 0, stdout="@grid\n")
             if "capture-pane" in args:
                 capture = captures[min(index, len(captures) - 1)]
                 index += 1
@@ -437,19 +492,21 @@ def _self_check_startup_trust() -> None:
                 last_key_capture = index
                 keys.append(args[-1])
             else:
-                assert args[1:2] == ["new-window"], args
+                assert args[1:2] in (["new-window"], ["new-session"]), args
+                return subprocess.CompletedProcess(args, 0, stdout="%fixture\n")
             return subprocess.CompletedProcess(args, 0)
         with patch.dict(_LAUNCH_CWDS, {"fixture": launch_cwd}, clear=True), \
                 patch.object(subprocess, "run", side_effect=run), patch("time.sleep"), \
                 contextlib.redirect_stderr(io.StringIO()) as warnings:
             if entry == "spawn":
-                assert spawn("tmux", "fixture", "cli 'boot prompt'") == (True, "tmux window")
+                launched = spawn("tmux", "fixture", "cli 'boot prompt'")
+                assert launched[0] == expected_result, launched
             elif entry == "resend":
                 result = _resend_boot_if_idle("fixture", "boot prompt", wait=16)
-                assert result == expected_result, (captures, result, expected_result)
+                assert result == expected_result, (entry, captures, result, expected_result)
             else:
                 result = _submit_until_working("fixture", tries=1)
-                assert result == expected_result, (captures, result, expected_result)
+                assert result == expected_result, (entry, captures, result, expected_result)
         assert keys == expected_keys, (captures, keys)
         warning = warnings.getvalue()
         assert warning.count("WARNING:") == warning_count, warning
@@ -471,8 +528,11 @@ def _self_check_startup_trust() -> None:
     modern = "› Ask Codex to do anything\n\n" + model + footer
     tip = "  └ Tip: Press ⌃t to open the full transcript.\n"
     active = working + "\n" + tip + "\n" + modern
+    goals_tip = ("  └ Tip: When goals are enabled, use /goal to set or inspect the objective "
+                 "for a long-running task.\n")
     # Decisive regression first: activity above the composer must receive zero keys.
     check([active], [], True, 0, "resend")
+    check([working + "\n" + goals_tip + "\n" + modern], [], True, 0, "resend")
     unsupported_tip = "└ Tip: Press Ctrl+t to open the full transcript.\n"
     blocked_prefixes = (
         working + "\n" + unsupported_tip, compacting + "\n" + unsupported_tip,
@@ -530,13 +590,20 @@ def _self_check_startup_trust() -> None:
                       ["boot prompt", "Enter", "Enter"], True, 0, entry)
                 check([folder(cwd), folder(cwd), idle, pending, working],
                       ["Home", "Enter", "boot prompt", "Enter"], True, 0, entry)
-        for pane in (folder(cwd), f"Trust this folder?\n{cwd}\nRepository root:\n{cwd}\nTrust and continue"):
-            check([pane, pane, working], ["Home", "Enter"], True, 0, entry)
-            check([pane, count_only], ["Home"], False, 1, entry)
-            check([pane, failed], ["Home"], False, 1, entry)
-            check([pane, subprocess.CompletedProcess([], 1, stdout=pane)], ["Home"], False, 1, entry)
-            check([pane, folder(cwd + "-other")], ["Home"], False, 1, entry)
-            check([pane, failed, pane, pane, working], ["Home", "Home", "Enter"], True, 0, entry)
+        trust_fixtures = (
+            (folder(cwd), ["Home", "Enter"]),
+            (f"Trust this folder?\n{cwd}\nRepository root:\n{cwd}\nTrust and continue", ["Home", "Enter"]),
+            (codex_folder(cwd), ["Enter"]),
+        )
+        for pane, accepted_keys in trust_fixtures:
+            check([pane, pane, working], accepted_keys, True, 0, entry)
+            check([pane, count_only], accepted_keys[:1], False, 1, entry)
+            check([pane, failed], accepted_keys[:1], False, 1, entry)
+            check([pane, subprocess.CompletedProcess([], 1, stdout=pane)], accepted_keys[:1], False, 1, entry)
+            wrong_path = codex_folder(cwd + "-other") if "Folder access" in pane else folder(cwd + "-other")
+            check([pane, wrong_path], accepted_keys[:1], False, 1, entry)
+            repeated = accepted_keys if accepted_keys[0] == "Home" else accepted_keys[:1]
+            check([pane, failed, pane, pane, working], accepted_keys[:1] + repeated, True, 0, entry)
             check([pane], [], False, 1, entry, launch_cwd=None)
         check([codex] + [""] * 14 + [count_only],
               ["Enter"] if entry == "submit" else ["boot prompt"], False, 1, entry)
@@ -619,9 +686,13 @@ def build_command(seat: dict, mail_root: str) -> str:
             treehouse_root = Path(
                 os.environ.get("TREEHOUSE_ROOT", Path.home() / ".treehouse")
             )
-            if treehouse_root.exists():
+            # Only for a seat leased into a worktree there: adding it for any other seat makes Claude
+            # ask the human to trust ~/.treehouse at startup.
+            home = Path(seat.get("home") or "").resolve()
+            if treehouse_root.exists() and treehouse_root.resolve() in (home, *home.parents):
                 parts += ["--add-dir", str(treehouse_root)]
-        parts.append(prompt)
+        # --add-dir takes several values: without "--" Claude reads the boot prompt as one more directory.
+        parts += ["--", prompt]
     elif runtime == "codex-cli":
         if seat.get("_skip_permissions"):
             raise ValueError("Codex keeps its sandbox; use normal permissions for this seat")
@@ -655,10 +726,12 @@ def build_command(seat: dict, mail_root: str) -> str:
                 raise ValueError(f"{sid}: codex_home {home_dir} has no auth.json; log that account in first")
             parts = ["env", f"CODEX_HOME={home_dir}", *parts]
         # Codex has no persistent Monitor tool, so "arm your watcher" made it reach
-        # for a terminal window. Tell it how mail works for it instead.
+        # for a terminal window. Tell it how mail works for it instead, while making
+        # clear that shell commands remain the expected way to work in its checkout.
         parts.append(prompt if parent else prompt + (
-            " NOTE FOR CODEX: you have no background watcher tool. Do NOT open any"
-            " terminal or app. Read mail with the shell command"
+            " NOTE FOR CODEX: you have no background watcher tool. Do not open new"
+            " terminal windows or GUI apps; running shell commands in your working"
+            " directory and worktrees is expected. Read mail with the shell command"
             f" {Path(__file__).resolve().with_name('mail-read')} {sid} -d {mail_root}"
             " at start and after each step; the overseer prompts you when new mail arrives."))
     else:
@@ -673,6 +746,150 @@ def build_command(seat: dict, mail_root: str) -> str:
     parts = [sys.executable, runner, "--seat", sid, "-d", mail_root, *site_args, "--", *parts]
     launch = " ".join(shlex.quote(p) for p in parts)
     return f"cd {shlex.quote(seat['home'])} && {launch}"
+
+
+def _grid_session() -> str:
+    return os.environ.get("IAC_GRID_SESSION", "fleet")
+
+
+def _grid_window() -> str:
+    return os.environ.get("IAC_GRID_WINDOW", "seats")
+
+
+def _tmux(args: list[str], *, check: bool = True):
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, check=check, timeout=15)
+
+
+def _seat_task_dispatch(mail_root: str, seat_id: str, task_id: str | None) -> tuple[str | None, str | None]:
+    """Return the sender and message id of the seat's assigned task, if present."""
+    if not task_id:
+        return None, None
+    candidates = []
+    for state in ("new", "cur"):
+        folder = Path(mail_root) / seat_id / state
+        try:
+            paths = folder.glob("*.md")
+            for path in paths:
+                try:
+                    body = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                def field(name):
+                    match = re.search(rf"^{re.escape(name)}:\s*[\"']?([^\"'\n]+)", body, re.M)
+                    return match.group(1).strip() if match else None
+                if field("type") == "task" and field("task_id") == task_id:
+                    sent = field("sent") or ""
+                    candidates.append((sent, field("from"), field("id")))
+        except OSError:
+            continue
+    if not candidates:
+        return None, None
+    _, sender, message_id = max(candidates)
+    return sender, message_id
+
+
+def _mail_startup_failure(mail_root: str, seat: dict, detail: str) -> bool:
+    """Notify the assigned task lead when a startup check cannot safely proceed."""
+    try:
+        roster_path = Path(mail_root) / "roster.json"
+        roster = json.loads(roster_path.read_text(encoding="utf-8"))
+        agents = roster.get("agents") or {}
+        owner = roster.get("roster_owner")
+        sender, message_id = _seat_task_dispatch(mail_root, seat["id"], seat.get("task_id"))
+        recipient = sender if sender in agents else owner
+        actor = os.environ.get("AGENTMAIL_SEAT")
+        if actor not in agents:
+            actor = owner
+        if not actor or not recipient:
+            raise ValueError("no registered sender or task lead is available")
+        mail_send = Path(__file__).resolve().with_name("mail-send")
+        args = [str(mail_send), "-d", mail_root, "--from", actor, "--to", recipient,
+                "--subject", f"BLOCKED startup: {seat['id']}", "--type", "blocked", "--no-reply"]
+        if seat.get("task_id"):
+            args += ["--task-id", seat["task_id"]]
+        if message_id:
+            args += ["--in-reply-to", message_id]
+        body = (f"Startup check failed for seat {seat['id']} ({detail}). "
+                "The screen was not recognized exactly or the agent did not reach its working state. "
+                "No input was sent to an unrecognized screen. Please inspect and resolve the startup blocker.")
+        result = subprocess.run(args + ["-m", body], capture_output=True, text=True, timeout=15)
+        if result.returncode:
+            print(f"WARNING: startup failure mail could not be delivered: {result.stderr.strip()}", file=sys.stderr)
+            return False
+        print(f"  startup failure mailed to {recipient}", file=sys.stderr)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:
+        print(f"WARNING: startup failure could not be mailed: {exc}", file=sys.stderr)
+        return False
+
+
+def _find_live_seat_pane(seat_id: str) -> tuple[str, str] | None:
+    """Find one pane by stable @seat or the exact agentmail-run --seat argument."""
+    rows = _tmux(["list-panes", "-a", "-F", "#{pane_id}\t#{@seat}\t#{pane_start_command}"]).stdout.splitlines()
+    matches = []
+    seat_pattern = re.compile(rf"(?:^|\s)--seat\s+{re.escape(seat_id)}(?:\s|$)")
+    for row in rows:
+        fields = row.split("\t", 2)
+        if len(fields) != 3:
+            continue
+        pane_id, label, command = fields
+        if label == seat_id or seat_pattern.search(command):
+            matches.append((pane_id, command))
+    if len(matches) > 1:
+        raise RuntimeError(f"multiple live panes match {seat_id}; refusing to target an ambiguous seat")
+    return matches[0] if matches else None
+
+
+def _configure_grid(session: str, window: str) -> None:
+    target = f"={session}:{window}"
+    _tmux(["set-option", "-w", "-t", target, "pane-border-status", "top"])
+    _tmux(["set-option", "-w", "-t", target, "pane-border-format", " #{@seat} "])
+    _tmux(["select-layout", "-t", target, "tiled"])
+
+
+def _ensure_grid_client(session: str, window: str, opening_kind: str) -> None:
+    target = f"={session}:{window}"
+    window_id = _tmux(["display-message", "-p", "-t", target, "#{window_id}"]).stdout.strip()
+    clients = _tmux(["list-clients", "-t", f"={session}", "-F", "#{window_id}"], check=False)
+    if window_id and window_id in clients.stdout.splitlines():
+        return
+    if platform.system() != "Darwin":
+        print(f"grid has no attached terminal client; attach with tmux attach-session -t {target}", file=sys.stderr)
+        return
+    attach = f"tmux attach-session -t {shlex.quote(target)}"
+    ok, detail = spawn(opening_kind, "Agent grid", attach)
+    if not ok:
+        raise RuntimeError(f"could not open a terminal for the tmux grid: {detail}")
+
+
+def _regrid_live_seats() -> int:
+    session, window = _grid_session(), _grid_window()
+    has = _tmux(["has-session", "-t", f"={session}"], check=False)
+    if has.returncode:
+        _tmux(["new-session", "-d", "-s", session, "-n", window])
+    else:
+        found = _tmux(["list-windows", "-t", f"={session}", "-F", "#{window_name}"], check=False)
+        if window not in found.stdout.splitlines():
+            _tmux(["new-window", "-d", "-t", f"={session}:", "-n", window])
+    grid_target = f"={session}:{window}"
+    rows = _tmux(["list-panes", "-a", "-F", "#{pane_id}\t#{@seat}\t#{pane_start_command}"]).stdout.splitlines()
+    moved = 0
+    for row in rows:
+        fields = row.split("\t", 2)
+        if len(fields) != 3:
+            continue
+        pane_id, seat_id, start_command = fields
+        match = re.search(r"agentmail-run\s+--seat\s+([A-Za-z0-9_-]+)", start_command)
+        seat_id = seat_id or (match.group(1) if match else "")
+        if not seat_id or (not match and not _tmux(["show-option", "-p", "-t", pane_id, "@seat"], check=False).stdout.strip()):
+            continue
+        location = _tmux(["display-message", "-p", "-t", pane_id, "#{session_name}:#{window_name}"], check=False).stdout.strip()
+        if location != f"{session}:{window}":
+            _tmux(["join-pane", "-s", pane_id, "-t", grid_target])
+            moved += 1
+        _tmux(["set-option", "-p", "-t", pane_id, "@seat", seat_id])
+    _configure_grid(session, window)
+    return moved
 
 
 def spawn(kind: str, title: str, command: str, session: str | None = None) -> tuple[bool, str]:
@@ -692,21 +909,29 @@ def spawn(kind: str, title: str, command: str, session: str | None = None) -> tu
                   f'end tell')
     elif kind == "tmux":
         try:
-            # Target the requested project session rather than whichever session is current.
-            target = title
-            if session:
-                if subprocess.run(["tmux", "has-session", "-t", f"={session}"],
-                                  capture_output=True, timeout=10).returncode != 0:
-                    subprocess.run(["tmux", "new-session", "-d", "-s", session],
-                                   check=True, timeout=15)
-                # Exact session plus a trailing colon avoids window-prefix ambiguity.
-                subprocess.run(["tmux", "new-window", "-t", f"={session}:", "-n", title, command],
-                               check=True, timeout=15)
-                # Session-qualified, so capture-pane/send-keys cannot hit a
-                # same-named window in another session.
-                target = f"{session}:{title}"
+            grid_session, grid_window = _grid_session(), _grid_window()
+            has = _tmux(["has-session", "-t", f"={grid_session}"], check=False)
+            if has.returncode:
+                pane_id = _tmux(["new-session", "-d", "-s", grid_session, "-n", grid_window,
+                                 "-P", "-F", "#{pane_id}", command]).stdout.strip()
             else:
-                subprocess.run(["tmux", "new-window", "-n", title, command], check=True, timeout=15)
+                windows = _tmux(["list-windows", "-t", f"={grid_session}", "-F", "#{window_name}"]).stdout.splitlines()
+                if grid_window not in windows:
+                    pane_id = _tmux(["new-window", "-d", "-t", f"={grid_session}:", "-n", grid_window,
+                                     "-P", "-F", "#{pane_id}", command]).stdout.strip()
+                else:
+                    pane_id = _tmux(["split-window", "-d", "-t", f"={grid_session}:{grid_window}",
+                                     "-P", "-F", "#{pane_id}", command]).stdout.strip()
+            if not pane_id:
+                raise RuntimeError("tmux did not return the new pane id")
+            _tmux(["set-option", "-p", "-t", pane_id, "@seat", title])
+            _configure_grid(grid_session, grid_window)
+            target = pane_id
+            command_parts = shlex.split(command)
+            if len(command_parts) > 1 and command_parts[0] == "cd":
+                _LAUNCH_CWDS[target] = command_parts[1]
+            elif title in _LAUNCH_CWDS:
+                _LAUNCH_CWDS[target] = _LAUNCH_CWDS[title]
             # The boot prompt is passed as argv to the agent CLI, but it does not
             # reliably auto-submit -- the seat then sits at an empty prompt and
             # reads as "stuck" to whoever is watching, when in truth nothing was
@@ -722,9 +947,11 @@ def spawn(kind: str, title: str, command: str, session: str | None = None) -> tu
                 boot = shlex.split(command)[-1]
             except Exception:
                 boot = ""
-            if boot:
-                _resend_boot_if_idle(target, boot)
-            return True, "tmux window" + (f" in session {session}" if session else "")
+            startup_ok = _resend_boot_if_idle(target, boot) if boot else False
+            _ensure_grid_client(grid_session, grid_window, detect_terminal())
+            if not startup_ok:
+                return False, f"pane {pane_id}: startup did not reach a verified working state"
+            return True, "tmux pane " + pane_id
         except (OSError, subprocess.SubprocessError) as exc:
             return False, str(exc)
     else:
@@ -805,6 +1032,10 @@ def main(argv=None) -> int:
     ap.add_argument("--skip-permissions", action="store_true",
                     help="run CHILD seats with --dangerously-skip-permissions (never the overseer)")
     ap.add_argument("--apply", action="store_true", help="actually launch (otherwise: print the plan)")
+    ap.add_argument("--resume-startup", metavar="SEAT",
+                    help="recheck a live seat pane by @seat/process and resume only an exact known startup screen")
+    ap.add_argument("--regrid", action="store_true",
+                    help="move live seat panes into the configured grid (combine with --apply to make changes)")
     ap.add_argument("--override-headroom", metavar="OPERATOR_WORD", default="",
                     help="launch although the provider's weekly headroom is under 20%% or the "
                          "fleet-usage cache is stale; value is the operator's literal instruction (rule 46)")
@@ -815,6 +1046,13 @@ def main(argv=None) -> int:
         _self_check_startup_trust()
         print("startup trust self-check: passed")
         return 0
+
+    if args.regrid and args.terminal not in ("auto", "tmux"):
+        ap.error("--regrid requires --terminal tmux or auto")
+    if args.resume_startup and (args.seat or args.all or args.overseer or args.regrid):
+        ap.error("--resume-startup cannot be combined with launch selection or --regrid")
+    if args.resume_startup and args.terminal not in ("auto", "tmux"):
+        ap.error("--resume-startup requires --terminal tmux or auto")
 
     mail_root = os.path.abspath(args.mail_root) if args.mail_root else find_mail_root(os.getcwd())
     if not mail_root or not os.path.isdir(mail_root):
@@ -835,6 +1073,58 @@ def main(argv=None) -> int:
         homes = local_config(mail_root).get("homes", {})
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
+    if args.resume_startup:
+        sid = args.resume_startup
+        if sid not in agents:
+            ap.error(f"unknown requested seat: {sid}")
+        meta = dict(agents[sid])
+        meta["id"] = sid
+        meta["task_id"] = meta.get("task_id")
+        home = homes.get(sid) or meta.get("home") or ""
+        if not home or not os.path.isdir(home):
+            _mail_startup_failure(mail_root, meta, "registered seat home is missing")
+            print(f"resume startup failed: {sid} has no local registered home", file=sys.stderr)
+            return 1
+        meta["home"] = str(Path(home).resolve())
+        meta["_local_site"] = local_site
+        try:
+            found = _find_live_seat_pane(sid)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            _mail_startup_failure(mail_root, meta, str(exc))
+            print(f"resume startup failed: {exc}", file=sys.stderr)
+            return 1
+        if not found:
+            detail = "no live pane matched @seat or agentmail-run --seat"
+            _mail_startup_failure(mail_root, meta, detail)
+            print(f"resume startup failed for {sid}: {detail}", file=sys.stderr)
+            return 1
+        pane_id, _ = found
+        _LAUNCH_CWDS[pane_id] = meta["home"]
+        if not args.apply:
+            print(f"startup resume plan: seat={sid} pane={pane_id} home={meta['home']}")
+            print("dry run — re-run with --apply --resume-startup to inspect and answer a recognized screen.")
+            return 0
+        prompt = shlex.split(build_command(meta, mail_root))[-1]
+        if not _resend_boot_if_idle(pane_id, prompt, wait=16):
+            detail = f"pane {pane_id}: startup did not reach a verified working state"
+            _mail_startup_failure(mail_root, meta, detail)
+            print(f"resume startup failed for {sid}: {detail}", file=sys.stderr)
+            return 1
+        print(f"startup resumed and working: {sid} ({pane_id})")
+        return 0
+    if args.regrid:
+        print(f"regrid target { _grid_session() }:{ _grid_window() }")
+        if not args.apply:
+            print("dry run — re-run with --apply --regrid to move live panes.")
+            return 0
+        try:
+            moved = _regrid_live_seats()
+            _ensure_grid_client(_grid_session(), _grid_window(), detect_terminal())
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            print(f"regrid failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"regridded {moved} live seat pane(s)")
+        return 0
     if len(roster.get("sites", {})) > 1 and not local_site:
         ap.error("set --site, AGENTMAIL_SITE, or local.json.site; roster ownership does not identify this machine")
     if set(args.seat) - set(agents):
@@ -927,10 +1217,11 @@ def main(argv=None) -> int:
             print(f"  FAILED    {seat['id']}   no maildir at {os.path.dirname(seat_maildir)}")
             print(f"            fix: {init} -d {mail_root} {seat['id']}")
             continue
-        target = f"{seat['project']}:{seat['id']}" if seat.get("project") else seat["id"]
-        _LAUNCH_CWDS[target] = seat["home"]
+        # tmux startup checks are keyed by the pane id returned from spawn.
         good, detail = spawn(kind, seat["id"], build_command(seat, mail_root),
                              session=seat.get("project"))
+        if not good:
+            _mail_startup_failure(mail_root, seat, detail)
         print(f"  {'launched' if good else 'FAILED  '}  {seat['id']}"
               + ("" if good else f"   {detail}"))
         ok += 1 if good else 0
@@ -938,7 +1229,7 @@ def main(argv=None) -> int:
             _log_launch_event(seat, mail_root)
         _log_launch_decision(seat, mail_root)  # never raises; see its own try/except
     print(f"\n{ok}/{len(chosen)} launched.")
-    print("Each window is titled with its seat id. Confirm they are alive with:")
+    print("Seat panes carry stable @seat labels. Confirm they are alive with:")
     print(f"  {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'network-dashboard')}")
     return 0 if ok == len(chosen) else 1
 

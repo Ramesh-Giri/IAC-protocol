@@ -25,7 +25,7 @@ TOOLS
   Runtimes, test lanes, scripts it may run. Builds and lanes it may NOT run.
 
 HUMAN CHECKPOINT
-  The one point where Ramesh or the overseer must look before the work goes further, or `none`.
+  The one point where the operator or the overseer must look before the work goes further, or `none`.
 
 NOT THIS ROUND
   Adjacent work the seat will see and must leave alone. Name it so it is not re-discovered.
@@ -45,4 +45,4 @@ SPEND
 ```
 
 Why: the 31 Oct to 2 Nov 2026 run had briefs that said what to build and never what to leave alone, which is how side tracks opened while the priority track was red.
-Five manual cases is the definition of done for anything user-visible: cases Ramesh can run on the phone or in a browser in twenty minutes, written into the DONE mail, not into a 45-row workbook nobody runs.
+Five manual cases is the definition of done for anything user-visible: cases the operator can run on the phone or in a browser in twenty minutes, written into the DONE mail, not into a 45-row workbook nobody runs.

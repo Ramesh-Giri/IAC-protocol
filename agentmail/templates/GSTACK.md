@@ -2,7 +2,7 @@
 
 This guide selects gstack practices and skills without replacing IAC's task ownership, review, direct-merge or human approval rules.
 It is a portable catalog: choose skills for the site's stack and host, then narrow their use in each role's task brief.
-The Aureus profile below is intentionally smaller.
+The <project> profile below is intentionally smaller.
 
 ## Source and scope
 
@@ -87,7 +87,7 @@ It uses five-second total timeouts for HTTP requests and a five-second low-speed
 It can also remove oversized generated Codex skill files in a one-time local repair.
 With telemetry enabled it additionally posts gstack version and OS to the configured Supabase update-check function.
 The checker does not install an update; team mode's separate session updater can fetch and execute new code.
-Set `update_check false`, `auto_upgrade false`, and use `--no-team` for the pinned Aureus plan.
+Set `update_check false`, `auto_upgrade false`, and use `--no-team` for the pinned <project> plan.
 
 Outside reviews are enabled by default and can send code through the user's Claude Code/Codex login; set `codex_reviews disabled` for this minimal profile.
 Artifact sync defaults off; keep `artifacts_sync_mode off`, do not configure gbrain, and use claude-mem for durable IAC memory.
@@ -101,7 +101,7 @@ Prerequisites are Git, a compatible Bun (upstream tests 1.4.2+, refusing older t
 For another IAC site, use an inspected source checkout at a stable path, preserve its pinned revision, compute its role selection, and substitute its path and model in the same setup/config interface.
 Do not use upstream's `--host auto` or team bootstrap for a scoped install.
 
-### Aureus one-command plan for both hosts
+### <project> one-command plan for both hosts
 
 Expose exactly `careful`, `freeze`, `investigate`, `test-audit` and `modernize` as task skills.
 The router and updater remain discoverable because upstream cannot disable them; neither grants update or release authority.
@@ -161,7 +161,7 @@ Then TYPE-THIS for the human inspection step:
 codex
 ```
 
-Ramesh opens `/hooks`, chooses Review hooks, inspects each actual gstack entry if any, and trusts only a reviewed entry himself, never blanket Trust all.
+the operator opens `/hooks`, chooses Review hooks, inspects each actual gstack entry if any, and trusts only a reviewed entry himself, never blanket Trust all.
 At this source revision that setup route registers skills, not Codex hooks, so an empty gstack hook list is expected and the safety instructions remain advisory.
 Ask for `gstack-investigate` in a fresh session and confirm the actual listed skill path; discovery is separate from hook enforcement.
 

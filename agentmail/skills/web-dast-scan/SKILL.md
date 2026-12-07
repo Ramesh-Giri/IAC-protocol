@@ -1,6 +1,6 @@
 ---
 name: web-dast-scan
-description: Run an inventory-only ZAP passive baseline weekly and after web deploys, review expiring rule exceptions, and retain HTML/JSON evidence. API/full active scans require both per-host permission and Ramesh's literal instruction.
+description: Run an inventory-only ZAP passive baseline weekly and after web deploys, review expiring rule exceptions, and retain HTML/JSON evidence. API/full active scans require both per-host permission and the operator’s literal instruction.
 ---
 
 # Web baseline gate
@@ -14,7 +14,7 @@ The rule-41 inventory remains the sole authority for **hosts and paths**. The cu
 
 ## Default workflow
 
-After Ramesh approves the image download, the overseer can run:
+After the operator approves the image download, the overseer can run:
 
 ```sh
 docker --host unix:///var/run/docker.sock pull zaproxy/zap-stable:2.17.0
@@ -25,7 +25,7 @@ The wrapper validates all inventory entries before invoking Docker. Host argumen
 
 `zap-baseline.py` makes normal HTTP requests through a bounded traditional spider and runs passive rules; it does not run the active scanner. Even a passive baseline has traffic and can reach badly designed GET endpoints with side effects, so use the owning project's scan window. No Ajax spider, authentication context, supplied arbitrary hook, extra command options, add-on update or image download is enabled.
 
-The local Docker tag is resolved to its digest and run with `--pull=never`, generated inventory scope and global URL exclusions, a protected context, no published ports, and a unique run ownership label. Every mode passes `-silent` and `--autooff` through a common launcher, which refuses missing silent/AF-off settings or add-on mutation flags. Baseline receives `--autooff` directly; pinned 2.17.0 API/full scripts have no AF path and reject that option, so the launcher consumes it before invoking those scripts. Ramesh's Mac local socket is explicit; ambient remote Docker contexts are ignored. Only the private per-run report directory is mounted, as the host UID/GID, and it is the scanner's writable working directory. Required guard API failures stop before target access. All modes have a Network add-on rate limit of 1 request/second by default (operator may select 2), one spider/active worker, no spider form submissions, and a 30-minute wrapper timeout. The default spider duration is one minute (`--minutes` accepts 1–5); packaged readiness/passive waiting is bounded separately.
+The local Docker tag is resolved to its digest and run with `--pull=never`, generated inventory scope and global URL exclusions, a protected context, no published ports, and a unique run ownership label. Every mode passes `-silent` and `--autooff` through a common launcher, which refuses missing silent/AF-off settings or add-on mutation flags. Baseline receives `--autooff` directly; pinned 2.17.0 API/full scripts have no AF path and reject that option, so the launcher consumes it before invoking those scripts. the operator’s Mac local socket is explicit; ambient remote Docker contexts are ignored. Only the private per-run report directory is mounted, as the host UID/GID, and it is the scanner's writable working directory. Required guard API failures stop before target access. All modes have a Network add-on rate limit of 1 request/second by default (operator may select 2), one spider/active worker, no spider form submissions, and a 30-minute wrapper timeout. The default spider duration is one minute (`--minutes` accepts 1–5); packaged readiness/passive waiting is bounded separately.
 
 The generated access step disables automatic redirects; the scoped spider can discover allowed destinations. Global exclusions and spider/active exclusions reject other schemes, hosts and ports. These are ZAP application controls, not an OS network firewall. The first approved real run must verify the pinned image's guard APIs, scope behavior (including cross-host redirect/spec references), and rate control against owner-controlled fixtures before active production use. A failed guard or incomplete report is not permission to remove the guard.
 
@@ -54,13 +54,13 @@ Per-host `zap_rules` in the scan overlay maps numeric upstream rule IDs to `FAIL
 Active scanning may change application data. Both controls are mandatory:
 
 - The chosen host's merged inventory entry contains the literal JSON boolean `"active_scan_allowed": true` in its private scan-policy overlay (default absent/false).
-- The operator explicitly selects `--mode api` or `--mode full` and passes `--ramesh-instruction` with Ramesh's actual literal instruction. The wrapper checks a nonempty value and records it; a string is an audit receipt, not proof of the speaker's identity. The operator must verify the source instruction and its host/window/mode before invocation.
+- The operator explicitly selects `--mode api` or `--mode full` and passes `--operator-instruction` with the operator’s actual literal instruction. The wrapper checks a nonempty value and records it; a string is an audit receipt, not proof of the speaker's identity. The operator must verify the source instruction and its host/window/mode before invocation.
 
 ```sh
 agentmail/bin/zap-scan '<inventory-host>' --mode full \
-  --ramesh-instruction '<copy Ramesh’s literal instruction for this host/window/mode>'
+  --operator-instruction '<copy the operator’s literal instruction for this host/window/mode>'
 agentmail/bin/zap-scan '<inventory-host>' --mode api --api-path '/openapi.json' \
-  --ramesh-instruction '<copy Ramesh’s literal instruction for this host/window/mode>'
+  --operator-instruction '<copy the operator’s literal instruction for this host/window/mode>'
 ```
 
 API mode supports a remote OpenAPI document at an **exact inventoried path**. The generated guard fetches it without redirects, rejects external `$ref`/`$dynamicRef` values, rewrites root/path/operation servers to this HTTPS origin, and imports only that checked local copy. It also copies the image's API-Minimal policy into its temporary ZAP home; no policy source is added to IAC. The packaged `-O https://<inventory-host>` override remains enabled. Verify redirect/reference behavior in the approved fixture check; third-party definitions or off-inventory references are not allowed. SOAP, GraphQL, supplied local definitions and custom Automation Framework jobs require a separate reviewed extension. Full mode includes spidering and active scanning. Both modes keep the same required rate guard; never remove it to speed up a run.

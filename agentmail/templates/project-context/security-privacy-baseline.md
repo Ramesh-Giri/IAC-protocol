@@ -34,7 +34,7 @@ An applicable R01–R20 PASS requires both implementation/configuration evidence
 For a provider-owned edge control, retain operator-supplied configuration or provider evidence and a bounded local/approved-fixture regression contract; if decisive evidence is unavailable, keep FAIL rather than inventing a test pass.
 
 Every FAIL becomes a tracked task.
-A **High or Critical FAIL blocks launch and release unless Ramesh explicitly accepts it with reason and expiry**.
+A **High or Critical FAIL blocks launch and release unless the operator explicitly accepts it with reason and expiry**.
 Unrated failures remain blocked pending triage, so leaving risk blank cannot evade the gate.
 Lower-risk failures remain visible with owners and due dates; stricter project, legal or scanner gates still apply.
 Acceptance records risk, not legal compliance, and cannot waive a legal obligation or a failed scan.
