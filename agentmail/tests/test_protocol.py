@@ -57,6 +57,35 @@ class Protocol(unittest.TestCase):
     def files(self, seat, box="new"):
         return list((self.root / seat / box).glob("*.md"))
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_unreadable_inbox_is_never_reported_as_empty(self):
+        self.send()
+        new = self.root / "b" / "new"
+        new.chmod(0)
+        self.addCleanup(new.chmod, 0o755)
+        for name, args in (("mail-check", ["b"]), ("mail-read", ["b"]), ("mail-watch", ["b", "-i", "0.1"]),
+                           ("mail-bridge", ["b", "--once", "--", sys.executable, "-c", "pass"])):
+            with self.subTest(name):
+                result = self.cli(name, *args)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("no unread mail", result.stdout)
+                self.assertIn("Permission denied", result.stderr)
+
+    def test_watch_skips_only_bare_acks_and_only_when_enabled(self):
+        iac.deliver(self.root, "a", "b", "bare-ack", "body", kind="ack")
+        iac.deliver(self.root, "a", "b", "ack-wanting-reply", "body", kind="ack", metadata={"expects_reply": "true"})
+        iac.deliver(self.root, "a", "b", "verdict", "body", kind="done")
+        for flag, expected in (("0", True), ("1", False)):
+            proc = subprocess.Popen([sys.executable, str(BASE / "bin" / "mail-watch"), "-d", str(self.root), "b", "-i", "0.1"],
+                                    env=dict(self.env, IAC_QUIET_ACKS_ENABLED=flag), text=True, stdout=subprocess.PIPE)
+            time.sleep(1)
+            proc.terminate()
+            out = proc.communicate(timeout=5)[0]
+            self.assertEqual("bare-ack" in out, expected, out)
+            self.assertIn("ack-wanting-reply", out)
+            self.assertIn("verdict", out)
+        self.assertEqual(len(self.files("b")), 3)
+
     def test_concurrent_sends_never_overwrite_read_or_unread(self):
         first = self.send()
         iac.acknowledge(self.root, first)
@@ -268,6 +297,11 @@ class Protocol(unittest.TestCase):
                 iac.watch_main()
         self.assertEqual(out.getvalue().count("MAIL b "), 2)
         self.assertEqual(len(self.files("b")), 2)
+
+    def test_timeout_is_reported_when_the_dead_group_refuses_signals(self):
+        with patch.object(iac.os, "killpg", side_effect=PermissionError):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                iac.run_bounded([sys.executable, "-c", "import time; time.sleep(0.3)"], timeout=0.05)
 
     def test_timeout_terminates_descendant_command_group(self):
         marker = Path(self.temp.name) / "child-survived"

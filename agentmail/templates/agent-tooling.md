@@ -3,7 +3,13 @@
 Generic, portable catalog of the agent/dev tools an IAC site can install to write
 and review code better. All are **machine-global** installs (not part of any repo),
 so each machine installs them once — cloning IAC does **not** bring them; run the
-commands below (a bootstrap installer is planned so a clone can provision itself).
+commands below, or use the opt-in installer.
+
+`IAC_BOOTSTRAP_ENABLED=1 agentmail/bin/agentmail-bootstrap` lists what is present or missing and how to install it.
+It changes nothing.
+Add `--install` to install the missing helpers; the two binary installer scripts must first be downloaded, read, and passed with `--reviewed-installers DIR`.
+Without `IAC_BOOTSTRAP_ENABLED=1` the command does nothing.
+Package and skill installs are not version-pinned, so review sources before `--install`.
 
 > Interim note: some of these (worktree pooling, zero-token supervision,
 > heterogeneous workers) are being **folded natively into IAC**. Until that lands,

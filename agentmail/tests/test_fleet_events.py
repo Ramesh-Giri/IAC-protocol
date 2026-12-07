@@ -63,7 +63,7 @@ class FleetEvents(unittest.TestCase):
         repo = self.root / "repo"
         repo.mkdir()
         def git(*args):
-            return subprocess.run(["git", "-C", str(repo), *args], env=self.env, capture_output=True,
+            return subprocess.run(["git", "-C", str(repo), *args], env=self.env, capture_output=True, stdin=subprocess.DEVNULL,
                                   text=True, timeout=10, check=True).stdout.strip()
         git("init", "-q")
         git("commit", "-q", "--allow-empty", "-m", "fixture")
