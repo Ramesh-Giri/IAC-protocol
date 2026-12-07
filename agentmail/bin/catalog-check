@@ -3,8 +3,9 @@
 
 This is the
 "existence and entitlement is a file read, not a web search believed once" check: it
-reads the two caches each runtime's own CLI already writes
-(~/.codex/models_cache.json, ~/.claude/cache/model-catalog/*.json) and flags any
+reads each Codex seat's own cache (<codex_home>/models_cache.json, defaulting to
+~/.codex/models_cache.json) and the local Claude cache
+(~/.claude/cache/model-catalog/*.json), then flags any
 roster seat whose model id is not a key in today's file for its runtime. It reports;
 it never edits roster.json or any other live fleet file. A model that is not
 installed or not entitled must never be recommended, and this is how that gets
@@ -25,10 +26,11 @@ itself a finding, not a pass). Exit 2 = usage error.
 import glob
 import json
 import os
+from pathlib import Path
 import sys
 import time
 
-CODEX_CACHE = os.path.expanduser("~/.codex/models_cache.json")
+DEFAULT_CODEX_HOME = os.path.expanduser("~/.codex")
 CLAUDE_CACHE_GLOB = os.path.expanduser("~/.claude/cache/model-catalog/*.json")
 BIN = os.path.abspath(__file__).replace(os.path.expanduser("~"), "~", 1)
 DESCRIPTION = "Verify roster model ids against today's local Codex + Claude Code catalogues"
@@ -52,16 +54,22 @@ def find_mail_root(start: str) -> str | None:
         d = parent
 
 
-def load_codex():
-    if not os.path.exists(CODEX_CACHE):
-        return None, "missing -- run any `codex` command once to populate it"
+def codex_home_path(home=None):
+    return os.path.realpath(os.path.expanduser(str(home or DEFAULT_CODEX_HOME)))
+
+
+def load_codex(home=None):
+    codex_home = codex_home_path(home)
+    cache = os.path.join(codex_home, "models_cache.json")
+    if not os.path.exists(cache):
+        return None, f"home={codex_home}, missing models_cache.json -- run any `codex` command once to populate it"
     try:
-        d = json.loads(open(CODEX_CACHE).read())
+        d = json.loads(Path(cache).read_text())
     except Exception as e:
-        return None, f"unreadable ({e})"
+        return None, f"home={codex_home}, unreadable ({e})"
     ids = {m["slug"] for m in d.get("models", [])}
-    age_s = time.time() - os.path.getmtime(CODEX_CACHE)
-    return ids, f"{len(ids)} ids, fetched_at={d.get('fetched_at', '?')}, age={age_s:.0f}s"
+    age_s = time.time() - os.path.getmtime(cache)
+    return ids, f"home={codex_home}, {len(ids)} ids, fetched_at={d.get('fetched_at', '?')}, age={age_s:.0f}s"
 
 
 def load_claude():
@@ -69,7 +77,7 @@ def load_claude():
     if not files:
         return None, "missing -- open any Claude Code session once to populate it"
     try:
-        d = json.loads(open(files[0]).read())
+        d = json.loads(Path(files[0]).read_text())
     except Exception as e:
         return None, f"unreadable ({e})"
     ids = {m["id"] for m in d.get("catalog", {}).get("config", {}).get("models", [])}
@@ -98,11 +106,6 @@ def main(argv):
     print(f"bin: {BIN}")
     print(f"description: {DESCRIPTION}")
 
-    codex_ids, codex_note = load_codex()
-    claude_ids, claude_note = load_claude()
-    print(f"codex catalog: {codex_note}")
-    print(f"claude catalog: {claude_note}")
-
     if mail_root is None:
         mail_root = find_mail_root(os.getcwd())
     if not mail_root or not os.path.isdir(mail_root):
@@ -114,16 +117,32 @@ def main(argv):
         return 1
 
     roster = json.loads(open(roster_path).read()).get("agents", {})
-    CATALOGUES = {"codex-cli": codex_ids, "claude-code": claude_ids}
+    codex_catalogues = {}
+    for seat in roster.values():
+        if (seat.get("runtime") or "claude-code") == "codex-cli":
+            home = codex_home_path(seat.get("codex_home"))
+            if home not in codex_catalogues:
+                codex_catalogues[home] = load_codex(home)
+    if not codex_catalogues:
+        home = codex_home_path()
+        codex_catalogues[home] = load_codex(home)
+    claude_ids, claude_note = load_claude()
+    for _, (_, note) in sorted(codex_catalogues.items()):
+        print(f"codex catalog: {note}")
+    print(f"claude catalog: {claude_note}")
 
     mismatches = []
     unverifiable_runtimes = set()
     for name, seat in roster.items():
         rt = seat.get("runtime") or "claude-code"
         model = seat.get("model")
-        if model is None or rt not in CATALOGUES:
+        if model is None or rt not in ("codex-cli", "claude-code"):
             continue
-        ids = CATALOGUES[rt]
+        if rt == "codex-cli":
+            home = codex_home_path(seat.get("codex_home"))
+            ids = codex_catalogues[home][0]
+        else:
+            ids = claude_ids
         if ids is None:
             unverifiable_runtimes.add(rt)
             continue
