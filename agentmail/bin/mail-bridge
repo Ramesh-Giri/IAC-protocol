@@ -12,12 +12,12 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from iac import (acknowledge, atomic_write, deliver, expects_reply, headers,
-                 inbox, lock, message_key, parser, roster, run_bounded, local_config, require_home_site)
+                 inbox, lock, mail_files, message_key, parser, roster, run_bounded, local_config, require_home_site)
 
 
 def drain(args, target):
     failed = False
-    for path in sorted((target / "new").glob("*.md")):
+    for path in mail_files(target / "new"):
         if path.is_symlink():
             print(f"bridge: refusing symlink {path.name}", file=sys.stderr)
             failed = True

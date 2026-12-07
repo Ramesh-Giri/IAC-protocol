@@ -51,6 +51,11 @@ def inbox(root, seat):
     return path
 
 
+def mail_files(box, suffix=".md"):
+    """List messages. Path.glob hides access errors, so an unreadable box would look empty."""
+    return sorted(p for p in box.iterdir() if p.name.endswith(suffix))
+
+
 @contextmanager
 def lock(root, name, wait=0):
     """Kernel-released locks: no stale PID lock to delete after a crash."""
@@ -147,7 +152,7 @@ def deliver(root, frm, to, subject, body, *, kind="info", metadata=None, message
     name = f"{now.strftime('%Y-%m-%dT%H-%M-%SZ')}-{frm}-{slug}--{mid}.md"
     with lock(root, "transport", wait=10):
         for box in ("new", "cur"):
-            matches = list((target / box).glob(f"*--{mid}.md"))
+            matches = mail_files(target / box, f"--{mid}.md")
             if matches:
                 if matches[0].is_symlink():
                     raise ValueError("message must not be a symlink")
@@ -311,7 +316,7 @@ def read_main(check=False):
         require_home_site(args.mail_root, args.seat, args.site)
     with lock(args.mail_root, "consume-" + args.seat):
         count = 0
-        for path in sorted((target / "new").glob("*.md")):
+        for path in mail_files(target / "new"):
             if path.is_symlink():
                 raise ValueError("message must not be a symlink")
             with lock(args.mail_root, "transport"):
@@ -343,7 +348,7 @@ def watch_main():
         while True:
             try:
                 with lock(args.mail_root, "transport"):
-                    for path in sorted((target / "new").glob("*.md")):
+                    for path in mail_files(target / "new"):
                         if path.name in seen or path.is_symlink():
                             continue
                         try:

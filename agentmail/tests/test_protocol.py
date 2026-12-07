@@ -57,6 +57,20 @@ class Protocol(unittest.TestCase):
     def files(self, seat, box="new"):
         return list((self.root / seat / box).glob("*.md"))
 
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_unreadable_inbox_is_never_reported_as_empty(self):
+        self.send()
+        new = self.root / "b" / "new"
+        new.chmod(0)
+        self.addCleanup(new.chmod, 0o755)
+        for name, args in (("mail-check", ["b"]), ("mail-read", ["b"]), ("mail-watch", ["b", "-i", "0.1"]),
+                           ("mail-bridge", ["b", "--once", "--", sys.executable, "-c", "pass"])):
+            with self.subTest(name):
+                result = self.cli(name, *args)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("no unread mail", result.stdout)
+                self.assertIn("Permission denied", result.stderr)
+
     def test_concurrent_sends_never_overwrite_read_or_unread(self):
         first = self.send()
         iac.acknowledge(self.root, first)
