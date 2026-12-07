@@ -133,6 +133,9 @@ echo "The payments API contract changed, see PR #30." | \
 # live wake-ups (one line per arriving message; safe to restart any time —
 # it can never replay history, because read mail isn't in new/)
 ./bin/mail-watch web
+
+# optional, off by default: no wake-up for bare pickup acks (they stay unread)
+IAC_QUIET_ACKS_ENABLED=1 ./bin/mail-watch web
 ```
 
 ## The documents

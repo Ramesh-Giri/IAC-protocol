@@ -335,6 +335,12 @@ def read_main(check=False):
             print(f"(no unread mail for {args.seat})")
 
 
+def routine_ack(h):
+    """A bare pickup acknowledgement. Done/verdict/blocked/info mail can need action without a reply."""
+    return (h.get("type") == "ack" and "supersedes" not in h
+            and h.get("expects_reply", "false") == "false" and h.get("ack", "none") == "none")
+
+
 def watch_main():
     p = parser("mail-watch")
     p.add_argument("seat")
@@ -344,6 +350,7 @@ def watch_main():
         p.error("interval must be positive")
     target = inbox(args.mail_root, args.seat)
     require_home_site(args.mail_root, args.seat, args.site)
+    quiet = os.environ.get("IAC_QUIET_ACKS_ENABLED") == "1"  # skipped acks stay unread
     with lock(args.mail_root, "watch-" + args.seat):
         seen = set()
         while True:
@@ -358,7 +365,8 @@ def watch_main():
                             print(f"MAIL {args.seat} {path.name} — malformed: {exc}", flush=True)
                             seen.add(path.name)
                             continue
-                        print(f"MAIL {args.seat} {path.name} — {h.get('from')}: {h.get('subject')}", flush=True)
+                        if not (quiet and routine_ack(h)):
+                            print(f"MAIL {args.seat} {path.name} — {h.get('from')}: {h.get('subject')}", flush=True)
                         seen.add(path.name)
             except (RuntimeError, FileNotFoundError):
                 pass

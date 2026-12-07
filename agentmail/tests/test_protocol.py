@@ -71,6 +71,21 @@ class Protocol(unittest.TestCase):
                 self.assertNotIn("no unread mail", result.stdout)
                 self.assertIn("Permission denied", result.stderr)
 
+    def test_watch_skips_only_bare_acks_and_only_when_enabled(self):
+        iac.deliver(self.root, "a", "b", "bare-ack", "body", kind="ack")
+        iac.deliver(self.root, "a", "b", "ack-wanting-reply", "body", kind="ack", metadata={"expects_reply": "true"})
+        iac.deliver(self.root, "a", "b", "verdict", "body", kind="done")
+        for flag, expected in (("0", True), ("1", False)):
+            proc = subprocess.Popen([sys.executable, str(BASE / "bin" / "mail-watch"), "-d", str(self.root), "b", "-i", "0.1"],
+                                    env=dict(self.env, IAC_QUIET_ACKS_ENABLED=flag), text=True, stdout=subprocess.PIPE)
+            time.sleep(1)
+            proc.terminate()
+            out = proc.communicate(timeout=5)[0]
+            self.assertEqual("bare-ack" in out, expected, out)
+            self.assertIn("ack-wanting-reply", out)
+            self.assertIn("verdict", out)
+        self.assertEqual(len(self.files("b")), 3)
+
     def test_concurrent_sends_never_overwrite_read_or_unread(self):
         first = self.send()
         iac.acknowledge(self.root, first)
