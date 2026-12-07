@@ -263,7 +263,9 @@ class ExhaustiveGuardTests(unittest.TestCase):
             path = f"{td}/decisions.jsonl"
             mg.write_decision_log(path, d, task_id="demo-1", seat="demo-1",
                                     task_kind="feature", pinned=False,
-                                    final_choice={"runtime": "claude-code", "model": "claude-test-allowed-a"})
+                                    final_choice={"runtime": "claude-code", "model": "claude-test-allowed-a"},
+                                    laya_suggestion={"status": "suggested", "tier": "mechanical",
+                                                     "suggested_model_per_provider": {"codex": "gpt-test-allowed-a"}})
             with open(path) as f:
                 row = json.loads(f.readline())
         for key in ("seat", "brief_hash", "candidates_in", "locks_fired", "final_choice", "decided_by"):
@@ -272,6 +274,8 @@ class ExhaustiveGuardTests(unittest.TestCase):
         self.assertEqual(len(row["brief_hash"]), 64)  # sha256 hex digest
         self.assertEqual(row["candidates_in"], [{"runtime": c.runtime, "model": c.model} for c in cands])
         self.assertEqual(row["final_choice"], {"runtime": "claude-code", "model": "claude-test-allowed-a"})
+        self.assertEqual(row["laya_suggestion"]["tier"], "mechanical")
+        self.assertEqual(row["laya_suggestion"]["suggested_model_per_provider"]["codex"], "gpt-test-allowed-a")
         self.assertEqual(row["decided_by"], "guard")
 
     def test_brief_hash_never_leaks_the_text_itself(self):

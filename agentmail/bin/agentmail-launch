@@ -33,9 +33,10 @@ WHAT IT GUARANTEES
     build_command assembles argv; spawn creates the window, then checks tmux
     startup through fresh captures before each key. Unknown screens receive no
     keys; only the existing exact launch-cwd folder dialog can be confirmed.
-    Uses stdlib, iac and model_guard; fleet wrappers consume its launch result,
-    which proves window creation, not task readiness. --self-check fakes all
-    captures, keys and window creation without launching a runtime.
+    Uses stdlib, iac, model_guard and the shadow-only laya-route CLI; fleet
+    wrappers consume its launch result, which proves window creation, not task
+    readiness. Laya evidence is logged beside the roster model and never changes
+    the launch. --self-check fakes all captures, keys and window creation.
 """
 
 from __future__ import annotations
@@ -100,7 +101,7 @@ def _load_catalogues(codex_home=None) -> dict[str, set[str] | None]:
         return {"codex-cli": None, "claude-code": None}
 
 
-def guard_report(seat: dict) -> dict:
+def guard_report(seat: dict, laya_suggestion: dict | None = None) -> dict:
     """Advisory guard opinion for one roster seat's OWN (runtime, model) choice. Never
     raises -- any failure anywhere in here degrades to a report that says so, with the
     roster's own value as the (only) candidate, so a caller can always proceed. Returns:
@@ -111,7 +112,7 @@ def guard_report(seat: dict) -> dict:
     """
     try:
         runtime = seat.get("runtime") or "claude-code"
-        model = seat.get("model")
+        model = seat.get("_effective_model", seat.get("model"))
         pinned = seat.get("role") in ("parent", "council")
         if not model:
             return {"decision": None, "mismatch": False, "error": "seat has no model pinned; nothing to check"}
@@ -123,9 +124,11 @@ def guard_report(seat: dict) -> dict:
         candidates = [_mg.Candidate(runtime=runtime, model=model)]
         decision = _mg.resolve(
             candidates,
-            task_kind=None,                 # no kind classifier in the launcher; Laya is nowhere near this path
+            task_kind=(laya_suggestion or {}).get("tier"),
             task_text=seat.get("description") or "",
-            host_tool_required=bool(seat.get("host_tool")),
+            laya_p_security=((laya_suggestion or {}).get("probabilities") or {}).get("security-critical")
+                            if (laya_suggestion or {}).get("source") == "laya" else None,
+            host_tool_required=bool(seat.get("host_tool") or (laya_suggestion or {}).get("host_tools_required")),
             verified_ids=catalogues,
             pinned=pinned,
         )
@@ -136,6 +139,91 @@ def guard_report(seat: dict) -> dict:
 
 
 _CATALOGUE_CACHE: dict[str, dict[str, set[str] | None]] = {}  # catalogue set per Codex home
+
+
+def _laya_shadow_suggestion(seat: dict) -> dict:
+    """Ask the local Laya service for shadow evidence. Errors never affect launch."""
+    mode = _mg._POLICY.get("laya_mode", "shadow")
+    if mode == "off":
+        return {"status": "skipped", "source": "none", "error": "Laya is disabled by site policy"}
+    if seat.get("role") in ("parent", "council"):
+        return {"status": "skipped", "source": "none", "error": "pinned role is not routed"}
+    route = Path(__file__).resolve().with_name("laya-route")
+    if not route.is_file():
+        return {"status": "unavailable", "source": "none", "error": "laya-route missing"}
+    env = os.environ.copy()
+    if seat.get("codex_home"):
+        env["CODEX_HOME"] = str(seat["codex_home"])
+    data = Path(env.get("LAYA_DATA_DIR") or Path(__file__).resolve().parents[2] / "local/laya")
+    # A fitted local cascade includes cold encoder loading and a bounded strong
+    # inference. Legacy remote-only shadow probes keep their short timeout.
+    timeout = 150.0 if (data / "router-config.json").is_file() else 3.0
+    try:
+        result = subprocess.run([str(route), "--json"], input=seat.get("description") or "",
+                                capture_output=True, text=True, timeout=timeout, env=env)
+        if result.returncode != 0:
+            return {"status": "unavailable", "source": "none", "error": f"laya-route exit {result.returncode}"}
+        payload = json.loads(result.stdout)
+        if not isinstance(payload, dict) or payload.get("tier") not in {
+                "mechanical", "routine", "host-tools", "strong", "security-critical"}:
+            return {"status": "unavailable", "source": "none", "error": "invalid Laya response"}
+        return {
+            "status": "suggested" if payload.get("source") in {"laya", "strong-cascade"} else "fallback",
+            "source": payload.get("source", "unknown"),
+            "tier": payload["tier"],
+            "tier_before_overrides": payload.get("tier_before_overrides"),
+            "confidence": payload.get("confidence"),
+            "confidence_threshold": payload.get("confidence_threshold"),
+            "host_tools_required": bool(payload.get("host_tools_required")),
+            "brief_hash": payload.get("brief_hash"),
+            "override_reason": payload.get("override_reason"),
+            "path_taken": payload.get("path_taken"),
+            "qualified": bool(payload.get("qualified")),
+            "probabilities": payload.get("probabilities", {}),
+            "suggested_model_per_provider": payload.get("suggested_model_per_provider", {}),
+            "error": "static fallback" if payload.get("source") not in {"laya", "strong-cascade"} else None,
+        }
+    except subprocess.TimeoutExpired:
+        return {"status": "unavailable", "source": "none", "error": "Laya request timed out"}
+    except (OSError, ValueError, TypeError):
+        return {"status": "unavailable", "source": "none", "error": "Laya request failed"}
+
+
+def _laya_active_choice(seat: dict, suggestion: dict) -> tuple[str | None, str]:
+    """Return a guarded model suggestion only when the site explicitly enables active mode."""
+    if _mg._POLICY.get("laya_mode", "shadow") != "active":
+        return seat.get("model"), "shadow-mode-roster-choice"
+    if seat.get("role") in ("parent", "council"):
+        return seat.get("model"), "pinned-role"
+    if suggestion.get("source") not in {"laya", "strong-cascade"} or suggestion.get("status") != "suggested":
+        return seat.get("model"), "route-unavailable-or-fallback"
+    if suggestion.get("qualified") is not True:
+        return seat.get("model"), "routing-qualification-missing"
+    runtime = seat.get("runtime") or "claude-code"
+    provider = {"codex-cli": "codex", "claude-code": "claude"}.get(runtime)
+    if provider is None:
+        return seat.get("model"), "unsupported-runtime"
+    proposed = (suggestion.get("suggested_model_per_provider") or {}).get(provider)
+    if isinstance(proposed, dict):
+        proposed = proposed.get("model")
+    if not isinstance(proposed, str) or not proposed:
+        return seat.get("model"), "no-tier-model-suggestion"
+    cache_key = os.path.realpath(os.path.expanduser(str(seat.get("codex_home") or "~/.codex")))
+    if cache_key not in _CATALOGUE_CACHE:
+        _CATALOGUE_CACHE[cache_key] = _load_catalogues(seat.get("codex_home"))
+    verified = _CATALOGUE_CACHE[cache_key].get(runtime)
+    if not verified or proposed not in verified:
+        return seat.get("model"), "catalogue-unavailable-or-model-unverified"
+    candidate_seat = {**seat, "_effective_model": proposed}
+    report = guard_report(candidate_seat, laya_suggestion=suggestion)
+    decision = report.get("decision")
+    allowed = decision and any(c.runtime == runtime and c.model == proposed for c in decision.candidates)
+    if report.get("error") or not allowed:
+        return seat.get("model"), "model-guard-rejected-suggestion"
+    if proposed == seat.get("model"):
+        return proposed, "tier-suggestion-matches-roster"
+    reason = suggestion.get("override_reason") or "tier-and-cost-selection"
+    return proposed, f"laya-active:{reason}"
 
 
 def _guard_summary_line(report: dict) -> str:
@@ -182,16 +270,21 @@ def _print_full_roster_guard_audit(agents: dict) -> None:
         print(f"  guard audit failed to run ({exc!r}) -- this affects reporting only, not any launch\n")
 
 
-def _log_launch_decision(seat: dict, mail_root: str) -> None:
+def _log_launch_decision(seat: dict, mail_root: str, laya_suggestion: dict | None = None,
+                         override_reason: str | None = None) -> None:
     """Append one decision-log line for a seat that was just (attempted to be) launched.
     Logs the ACTUAL choice used -- always seat['model'], unchanged, since the guard is
     advisory at this integration point -- alongside the guard's opinion, so a later reader can
     see every case where they disagreed, not just today's (expected empty) diff. Never raises:
     a logging failure must not be why a launch reports as failed."""
     try:
-        report = guard_report(seat)
+        laya_suggestion = laya_suggestion or _laya_shadow_suggestion(seat)
+        laya_suggestion = {**laya_suggestion,
+                           "chosen_model": seat.get("_effective_model", seat.get("model")),
+                           "selection_override_reason": override_reason or "shadow-mode-roster-choice"}
+        report = guard_report(seat, laya_suggestion=laya_suggestion)
         runtime = seat.get("runtime") or "claude-code"
-        model = seat.get("model")
+        model = seat.get("_effective_model", seat.get("model"))
         final_choice = {"runtime": runtime, "model": model} if model else None
         decision = report["decision"]
         if decision is None:
@@ -203,8 +296,8 @@ def _log_launch_decision(seat: dict, mail_root: str) -> None:
                                      brief_hash=hashlib.sha256((seat.get("description") or "").encode("utf-8")).hexdigest())
         log_path = os.path.join(mail_root, "model-decisions.jsonl")
         _mg.write_decision_log(log_path, decision, task_id=seat["id"], seat=seat["id"],
-                                task_kind=None, pinned=seat.get("role") in ("parent", "council"),
-                                final_choice=final_choice)
+                                task_kind=laya_suggestion.get("tier"), pinned=seat.get("role") in ("parent", "council"),
+                                final_choice=final_choice, laya_suggestion=laya_suggestion)
     except Exception:
         pass  # logging must never be why a launch fails or reports wrong
 
@@ -652,6 +745,7 @@ def build_command(seat: dict, mail_root: str) -> str:
     — and exactly what the dashboard compares against the roster."""
     sid = valid_id(seat["id"])
     runtime = seat.get("runtime") or "claude-code"
+    model = seat.get("_effective_model", seat.get("model"))
     parent = seat.get("role") == "parent"
     prompt = (f"You are IAC seat {sid}, role {seat.get('role', 'child')}. "
               f"Mail root: {mail_root}. Helpers: {Path(__file__).resolve().parent}. "
@@ -666,8 +760,8 @@ def build_command(seat: dict, mail_root: str) -> str:
         # session by its working directory, so all seats sharing one repo show up
         # under the same repository name.
         parts = ["claude", "--name", sid]
-        if seat.get("model"):
-            parts += ["--model", seat["model"]]
+        if model:
+            parts += ["--model", model]
         if seat.get("_skip_permissions") and not parent:
             # Use the configured unattended worker mode only when explicitly requested.
             # Runtime and operating-system safeguards remain independently effective.
@@ -718,8 +812,8 @@ def build_command(seat: dict, mail_root: str) -> str:
         # Socket access is enabled only by the roster's explicit network setting.
         if seat.get("network"):
             parts += ["-c", "sandbox_workspace_write.network_access=true"]
-        if seat.get("model"):
-            parts += ["--model", seat["model"]]
+        if model:
+            parts += ["--model", model]
         # A roster seat may run on a second Codex account: codex_home names its CODEX_HOME
         # directory (own auth.json and config.toml). Rule 46: spread seats across accounts.
         if seat.get("codex_home"):
@@ -1219,8 +1313,11 @@ def main(argv=None) -> int:
             print(f"  FAILED    {seat['id']}   no maildir at {os.path.dirname(seat_maildir)}")
             print(f"            fix: {init} -d {mail_root} {seat['id']}")
             continue
+        suggestion = _laya_shadow_suggestion(seat)
+        selected_model, selection_reason = _laya_active_choice(seat, suggestion)
+        launch_seat = {**seat, "_effective_model": selected_model}
         # tmux startup checks are keyed by the pane id returned from spawn.
-        good, detail = spawn(kind, seat["id"], build_command(seat, mail_root),
+        good, detail = spawn(kind, seat["id"], build_command(launch_seat, mail_root),
                              session=seat.get("project"))
         if not good:
             _mail_startup_failure(mail_root, seat, detail)
@@ -1228,8 +1325,8 @@ def main(argv=None) -> int:
               + ("" if good else f"   {detail}"))
         ok += 1 if good else 0
         if good:
-            _log_launch_event(seat, mail_root)
-        _log_launch_decision(seat, mail_root)  # never raises; see its own try/except
+            _log_launch_event(launch_seat, mail_root)
+        _log_launch_decision(launch_seat, mail_root, suggestion, selection_reason)  # never raises
     print(f"\n{ok}/{len(chosen)} launched.")
     print("Seat panes carry stable @seat labels. Confirm they are alive with:")
     print(f"  {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'network-dashboard')}")

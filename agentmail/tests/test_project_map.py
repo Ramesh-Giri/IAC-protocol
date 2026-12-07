@@ -35,8 +35,19 @@ class ProjectMapTest(unittest.TestCase):
         self.assertEqual(links["lib/pay/send.dart"], {"lib/pay/fee.dart"})
         self.assertEqual(links["functions/src/a.ts"], {"functions/src/b.ts"})
         self.assertIn("Coverage: 2 of 4", md)
-        self.assertIn("`fee.dart` — _undocumented_", md)
-        self.assertIn("**pay/** — Payments", md)
+        self.assertIn("`fee.dart` - _undocumented_", md)
+        self.assertIn("**pay/** - Payments", md)
+
+    def test_extensionless_python_entrypoint_has_a_documented_purpose(self):
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+            tool = Path(repo, "bin/inspect-task")
+            tool.parent.mkdir()
+            tool.write_text('#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n"""Inspect one task without launching it."""\nprint("ok")\n')
+            subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+            files, purpose, _, _ = pm.build(repo, ["bin"])
+            self.assertEqual(files, ["bin/inspect-task"])
+            self.assertEqual(purpose["bin/inspect-task"], "Inspect one task without launching it.")
 
 
 if __name__ == "__main__":
