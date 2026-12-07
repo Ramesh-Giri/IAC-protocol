@@ -1,48 +1,172 @@
 {
  "nodes": [
   {
+   "id": "agentmail/bin/agentmail-adopt",
+   "purpose": "agentmail-adopt \u2014 bring a project you are already sitting inside into an org root, creating that org root only if one does not already exist."
+  },
+  {
+   "id": "agentmail/bin/agentmail-bootstrap",
+   "purpose": "Inspect or explicitly install the optional machine-global IAC tool stack."
+  },
+  {
+   "id": "agentmail/bin/agentmail-launch",
+   "purpose": "agentmail-launch - start roster seats in named terminals or one tmux grid, with the model and permission mode that seat was assigned."
+  },
+  {
+   "id": "agentmail/bin/agentmail-run",
+   "purpose": "Hold a local seat lease for one interactive CLI."
+  },
+  {
+   "id": "agentmail/bin/agentmail-scan",
+   "purpose": "agentmail-scan \u2014 find the projects sitting inside this folder and propose a roster for them."
+  },
+  {
+   "id": "agentmail/bin/catalog-check",
+   "purpose": "Verify every roster seat's pinned model id against TODAY's local model catalogue."
+  },
+  {
+   "id": "agentmail/bin/change-report",
+   "purpose": "Write a change report for a range of commits, so the human over-reviewer can see exactly what an agent changed without reading the diff."
+  },
+  {
+   "id": "agentmail/bin/ci-failed-log",
+   "purpose": "ci-failed-log - fetch the failing jobs' logs of a GitHub Actions run and print the failures."
+  },
+  {
+   "id": "agentmail/bin/codex-models",
+   "purpose": "List the Codex models available in a selected Codex home."
+  },
+  {
+   "id": "agentmail/bin/fleet-event",
+   "purpose": null
+  },
+  {
+   "id": "agentmail/bin/fleet-guard",
+   "purpose": "fleet-guard: ALERT-ONLY watcher so the overseer cannot silently forget seats."
+  },
+  {
+   "id": "agentmail/bin/fleet-report",
+   "purpose": "fleet-report - the run metrics a main agent must look at before it calls a run productive."
+  },
+  {
+   "id": "agentmail/bin/fleet-usage",
+   "purpose": "Report REMAINING budget on every runtime the fleet can run on."
+  },
+  {
+   "id": "agentmail/bin/laya-route",
+   "purpose": "Inspect a guarded Laya model decision for a seat or brief; never launch."
+  },
+  {
+   "id": "agentmail/bin/mail-bridge",
+   "purpose": "Run a headless CLI for requests."
+  },
+  {
+   "id": "agentmail/bin/mail-check",
+   "purpose": null
+  },
+  {
+   "id": "agentmail/bin/mail-read",
+   "purpose": null
+  },
+  {
+   "id": "agentmail/bin/mail-send",
+   "purpose": null
+  },
+  {
+   "id": "agentmail/bin/mail-sync",
+   "purpose": "Synchronize a dedicated mail Git repository, never a nested product channel."
+  },
+  {
+   "id": "agentmail/bin/mail-watch",
+   "purpose": null
+  },
+  {
+   "id": "agentmail/bin/mobsf-scan",
+   "purpose": "Local MobSF release gate; stdlib API client runs inside an isolated container."
+  },
+  {
+   "id": "agentmail/bin/network-dashboard",
+   "purpose": "network-dashboard \u2014 render the AgentMail network as one self-contained HTML instrument panel."
+  },
+  {
+   "id": "agentmail/bin/network-snapshot",
+   "purpose": "network-snapshot \u2014 one JSON document describing the complete live state of an AgentMail network (SPEC.md v1)."
+  },
+  {
+   "id": "agentmail/bin/project-map",
+   "purpose": "Build a human-readable map of a code repository: every source file in a folder tree with its one-line purpose and the files it links to."
+  },
+  {
+   "id": "agentmail/bin/public-scan",
+   "purpose": "Fail if a tracked (or staged, with --staged) file holds an absolute home path or a term from local/public-denylist.txt."
+  },
+  {
+   "id": "agentmail/bin/rule-check",
+   "purpose": "Offline, read-only audit of the live AgentMail fleet against operating rules."
+  },
+  {
+   "id": "agentmail/bin/seat-close",
+   "purpose": null
+  },
+  {
+   "id": "agentmail/bin/testlane",
+   "purpose": "Run seat test snapshots in a bounded pool of warm, runner-owned git worktrees."
+  },
+  {
+   "id": "agentmail/bin/websec-check",
+   "purpose": "Check public web/mail security from a private local JSON inventory."
+  },
+  {
+   "id": "agentmail/bin/whereami",
+   "purpose": "Report WHERE this agent is actually running: host app, TTY, tmux, job id."
+  },
+  {
+   "id": "agentmail/bin/zap-scan",
+   "purpose": "Inventory-only ZAP gate."
+  },
+  {
    "id": "agentmail/dashboard/netdash/__init__.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "netdash \u2014 render an AgentMail network-snapshot as one self-contained HTML instrument panel."
   },
   {
    "id": "agentmail/dashboard/netdash/__main__.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "python -m netdash \u2014 same entry point as bin/network-dashboard."
   },
   {
    "id": "agentmail/dashboard/netdash/cli.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Command line."
   },
   {
    "id": "agentmail/dashboard/netdash/glyphs.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Shape first, colour second."
   },
   {
    "id": "agentmail/dashboard/netdash/identity.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Who this network belongs to -- read from the roster, never from this source."
   },
   {
    "id": "agentmail/dashboard/netdash/model.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "One pass over the snapshot that produces every derived structure the page renders: per-seat state, triage buckets, disagreements, alerts, the two-kind reply-deb"
   },
   {
    "id": "agentmail/dashboard/netdash/page.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Assembles one self-contained file: no CDN, no webfont, no external image, no network call at view time."
   },
   {
    "id": "agentmail/dashboard/netdash/panels.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "The panels, in reading order: triage first, evidence second, provenance last."
   },
   {
    "id": "agentmail/dashboard/netdash/paths.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Where things are, discovered rather than assumed."
   },
   {
    "id": "agentmail/dashboard/netdash/probes.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Everything this tool observes for itself, rather than taking from the snapshot -- and therefore everything that carries its OWN clock."
   },
   {
    "id": "agentmail/dashboard/netdash/state.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "The state machines."
   },
   {
    "id": "agentmail/dashboard/netdash/static/dashboard.js",
@@ -50,19 +174,19 @@
   },
   {
    "id": "agentmail/dashboard/netdash/thresholds.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Every number this dashboard judges by, in one file, each with the reason it exists."
   },
   {
    "id": "agentmail/dashboard/netdash/util.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Escaping, durations, and the four freshness wrappers every rendered value passes through."
   },
   {
    "id": "agentmail/dashboard/tests/test_model.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "Model-level derivations: identity, debts, the wait-for graph, and the end-to-end contract that a broken input still produces a page."
   },
   {
    "id": "agentmail/dashboard/tests/test_state.py",
-   "purpose": "-*- coding: utf-8 -*-"
+   "purpose": "The derivations that decide what a human is told."
   },
   {
    "id": "agentmail/diagram/build.py",
@@ -73,16 +197,120 @@
    "purpose": null
   },
   {
+   "id": "agentmail/lib/fleet_events.py",
+   "purpose": "Task lifecycle vocabulary and local append-only evidence (Python 3.9+ stdlib)."
+  },
+  {
    "id": "agentmail/lib/iac.py",
    "purpose": "IAC 1.1 primitives."
+  },
+  {
+   "id": "agentmail/lib/laya_cascade.py",
+   "purpose": "One-brief, tool-free strong-model classification for the Laya cascade."
+  },
+  {
+   "id": "agentmail/lib/laya_classifier.py",
+   "purpose": "Train and serve a softmax head on frozen local Laya encoder features."
+  },
+  {
+   "id": "agentmail/lib/laya_contract.py",
+   "purpose": "Share tier/privacy rules between research exports and launch-time inference."
+  },
+  {
+   "id": "agentmail/lib/laya_policy.py",
+   "purpose": "Shared deterministic post-inference rails for research and live routing."
+  },
+  {
+   "id": "agentmail/lib/laya_route.py",
+   "purpose": "Predict and qualify launch-time task-tier/model guidance using local Laya."
+  },
+  {
+   "id": "agentmail/lib/laya_safety.py",
+   "purpose": "Intent-scoped, deterministic security floor for launch-time tier routing."
   },
   {
    "id": "agentmail/lib/model_guard.py",
    "purpose": "Filter ranked runtime/model candidates and append privacy-preserving decision logs."
   },
   {
+   "id": "agentmail/lib/test_laya_cascade.py",
+   "purpose": "Validate inference-only transport boundaries and shared post-inference policy."
+  },
+  {
+   "id": "agentmail/lib/test_laya_lineage.py",
+   "purpose": "Offline checks for similarity-family grouping and explicit lineage edges."
+  },
+  {
+   "id": "agentmail/lib/test_laya_route.py",
+   "purpose": "Offline checks for the shadow tier suggestion helpers."
+  },
+  {
+   "id": "agentmail/lib/test_laya_safety.py",
+   "purpose": "Exercise the human-approved security floor against launch-shaped requests."
+  },
+  {
+   "id": "agentmail/lib/test_laya_training.py",
+   "purpose": "Prove train/validation selection is independent of holdout gold labels."
+  },
+  {
    "id": "agentmail/lib/test_model_guard.py",
    "purpose": "Exercise deterministic model filtering with synthetic policy and task fixtures."
+  },
+  {
+   "id": "agentmail/lib/tool_bootstrap.py",
+   "purpose": "Opt-in inventory and installer for the machine-global tools in templates/agent-tooling.md."
+  },
+  {
+   "id": "agentmail/research/layaroute/build_history.py",
+   "purpose": "Build sanitized inference briefs and separate private lineage indexes."
+  },
+  {
+   "id": "agentmail/research/layaroute/build_model_map.py",
+   "purpose": "Build advisory tier preferences from hash-joined hard benchmark scores."
+  },
+  {
+   "id": "agentmail/research/layaroute/calibrate.py",
+   "purpose": "Fit post-hoc Laya calibration from sanitized history and final labels."
+  },
+  {
+   "id": "agentmail/research/layaroute/collect_cascade.py",
+   "purpose": "Collect blind strong fallback decisions through the exact live cascade path."
+  },
+  {
+   "id": "agentmail/research/layaroute/fine_tune.py",
+   "purpose": "Fine-tune the native Laya checkpoint using train-only class-weighted CE."
+  },
+  {
+   "id": "agentmail/research/layaroute/generate_synthetic.py",
+   "purpose": "Generate training-only Laya briefs from one provider in bounded batches."
+  },
+  {
+   "id": "agentmail/research/layaroute/grade_benchmark.py",
+   "purpose": "Cross-provider grade benchmark answers and bind every grade to its answer hash."
+  },
+  {
+   "id": "agentmail/research/layaroute/label_synthetic.py",
+   "purpose": "Independently label one synthetic-brief batch with the other provider."
+  },
+  {
+   "id": "agentmail/research/layaroute/overfit_audit.py",
+   "purpose": "Audit TRAIN/validation leakage and selected-validation uncertainty offline."
+  },
+  {
+   "id": "agentmail/research/layaroute/rebuild_benchmark.py",
+   "purpose": "Validate exact cross-provider grade joins, rebuild the hard summary, and derive advisory choices."
+  },
+  {
+   "id": "agentmail/research/layaroute/run_benchmark.py",
+   "purpose": "Run one provider/model across selected synthetic benchmark questions."
+  },
+  {
+   "id": "agentmail/research/layaroute/summarize_benchmark.py",
+   "purpose": "Summarize benchmark answers with SHA-256-bound cross-provider grades."
+  },
+  {
+   "id": "agentmail/research/layaroute/train_router.py",
+   "purpose": "Prepare, train, and evaluate the Laya-first router without holdout tuning."
   },
   {
    "id": "agentmail/tests/test_change_report.py",
@@ -90,15 +318,39 @@
   },
   {
    "id": "agentmail/tests/test_context_templates.py",
-   "purpose": "Contract checks for the optional agent-authored context assets."
+   "purpose": "Contract checks for optional context and the required security baseline."
   },
   {
    "id": "agentmail/tests/test_diagram_page.py",
    "purpose": "Static page asset/markup tests; these do not perform browser visual QA."
   },
   {
+   "id": "agentmail/tests/test_fleet_events.py",
+   "purpose": "Outcome evidence through real CLIs, isolated spools, and temporary Git repos."
+  },
+  {
+   "id": "agentmail/tests/test_launch_grid.py",
+   "purpose": "Offline tmux-grid behavior; all tmux calls are captured by a fake runner."
+  },
+  {
+   "id": "agentmail/tests/test_launch_laya_shadow.py",
+   "purpose": "Verify Laya launch evidence is bounded and cannot become a launch override."
+  },
+  {
+   "id": "agentmail/tests/test_launch_submission.py",
+   "purpose": "Offline account gates and submission output; no Git, providers or lanes."
+  },
+  {
    "id": "agentmail/tests/test_local_configuration.py",
    "purpose": "Exercise portable fleet helpers with fake executables and isolated local policy."
+  },
+  {
+   "id": "agentmail/tests/test_mobsf_scan.py",
+   "purpose": "Local-only MobSF gate: fake Docker/API boundaries, never pull or scan."
+  },
+  {
+   "id": "agentmail/tests/test_model_catalogues.py",
+   "purpose": "Codex catalogue readers honor the home configured for each seat."
   },
   {
    "id": "agentmail/tests/test_project_map.py",
@@ -109,8 +361,16 @@
    "purpose": "Offline integration tests."
   },
   {
+   "id": "agentmail/tests/test_public_scan.py",
+   "purpose": null
+  },
+  {
    "id": "agentmail/tests/test_readme_diagrams.py",
    "purpose": "Static checks for README disclosure markup, not Mermaid rendering tests."
+  },
+  {
+   "id": "agentmail/tests/test_rule_check.py",
+   "purpose": "Offline behavior tests for the read-only live fleet auditor."
   },
   {
    "id": "agentmail/tests/test_team_setup.py",
@@ -121,8 +381,16 @@
    "purpose": "Exercise testlane's CLI, command boundary and crash recovery using temporary repos."
   },
   {
+   "id": "agentmail/tests/test_tool_bootstrap.py",
+   "purpose": "Tool bootstrap behavior, isolated from the actual machine tool stack."
+  },
+  {
    "id": "agentmail/tests/test_websec.py",
    "purpose": "Exercise websec CLI, recorded protocol/header fixtures and fetch boundaries."
+  },
+  {
+   "id": "agentmail/tests/test_zap_scan.py",
+   "purpose": "Inventory and active-authorization gates using fake Docker, no host scans."
   }
  ],
  "edges": [
@@ -241,6 +509,14 @@
   {
    "from": "agentmail/dashboard/netdash/util.py",
    "to": "agentmail/dashboard/netdash/thresholds.py"
+  },
+  {
+   "from": "agentmail/lib/laya_route.py",
+   "to": "agentmail/lib/laya_contract.py"
+  },
+  {
+   "from": "agentmail/lib/laya_route.py",
+   "to": "agentmail/lib/laya_safety.py"
   }
  ]
 }
