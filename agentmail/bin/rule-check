@@ -190,6 +190,12 @@ def parse_time(value, fallback=None):
         return fallback
 
 
+def current_time():
+    # Offline ps-fixture tests may pin the clock; normal runs always use UTC now.
+    fixture_time = os.environ.get("RULE_CHECK_NOW") if os.environ.get("RULE_CHECK_PS_FILE") else None
+    return parse_time(fixture_time) or dt.datetime.now(dt.timezone.utc)
+
+
 def close_map(roster, events):
     closed = {}
     for seat, data in roster.items():
@@ -285,7 +291,7 @@ def load_catalogue(runtime: str, entry: dict):
         ids = {str(m.get("id")) for m in models if isinstance(m, dict) and m.get("id")}
         fetched = data.get("fetchedAt")
         try:
-            if data.get("staleAt") and dt.datetime.now().timestamp() * 1000 > float(data["staleAt"]):
+            if data.get("staleAt") and current_time().timestamp() * 1000 > float(data["staleAt"]):
                 fetched = None
         except (TypeError, ValueError):
             fetched = None
@@ -393,7 +399,7 @@ def audit(args):
 
     for seat, watch_pids in watchers.items():
         entry = roster.get(seat, {})
-        is_lead = seat == args.lead or seat == roster_data.get("roster_owner") or (isinstance(entry, dict) and entry.get("role") == "parent")
+        is_lead = seat == args.lead or seat == roster_data.get("roster_owner") or (isinstance(entry, dict) and entry.get("role") in {"main", "parent"})
         if seat not in runners and not is_lead:
             violations.append(("30", seat, f"ORPHAN-WATCH pid={watch_pids[0]}: no live agentmail-run process", "stop the watcher for the closed seat"))
     for seat, data in closed.items():
@@ -409,7 +415,7 @@ def audit(args):
         if alive:
             violations.append(("30", seat, "seat-close exists but " + ", ".join(alive) + " is still alive", "stop the runner and watcher, and remove the pane"))
 
-    now = dt.datetime.now(dt.timezone.utc)
+    now = current_time()
     for seat, pids in runners.items():
         data = roster.get(seat, {})
         lead = (data.get("lead") if isinstance(data, dict) else None) or args.lead or roster_data.get("roster_owner")

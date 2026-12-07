@@ -6,7 +6,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 BASE = Path(__file__).resolve().parents[1]
@@ -45,13 +44,16 @@ esac
         self.helper_log = self.root / "helpers.json"
         (self.repo / "local" / "fleet.json").write_text(json.dumps({"helper_log": str(self.helper_log)}))
         self.helper_log.write_text(json.dumps([{"seat": "worker", "lead": "lead", "state": "Running"}]))
-        stamp = dt.datetime.now().astimezone().isoformat()
+        self.now = dt.datetime.now(dt.timezone.utc)
+        stamp = self.now.astimezone().isoformat()
         self.codex = self.root / "models.json"
         self.codex.write_text(json.dumps({"fetched_at": stamp, "models": [{"slug": "model-a"}]}))
-        self.env = dict(os.environ, PATH=str(self.fakebin) + os.pathsep + os.environ.get("PATH", ""),
-                        FIXTURE_DIR=str(FIXTURES), RULE_CHECK_REPO=str(self.repo),
-                        RULE_CHECK_PS_FILE=str(self.fixture_dir / "ps-live.txt"),
-                        CODEX_MODELS_CACHE=str(self.codex), CLAUDE_MODEL_CATALOG_GLOB=str(self.root / "none"))
+        self.env = {"PATH": str(self.fakebin) + os.pathsep + os.environ.get("PATH", ""),
+                    "FIXTURE_DIR": str(FIXTURES), "RULE_CHECK_REPO": str(self.repo),
+                    "RULE_CHECK_PS_FILE": str(self.fixture_dir / "ps-live.txt"),
+                    "CODEX_MODELS_CACHE": str(self.codex),
+                    "CLAUDE_MODEL_CATALOG_GLOB": str(self.root / "none"),
+                    "RULE_CHECK_NOW": self.now.isoformat()}
 
     def write_fixtures(self):
         self.env_fixture = self.root / "fixtures"
@@ -77,20 +79,20 @@ esac
     def set_fixture(self, name, text):
         (self.fixture_dir / name).write_text(text)
 
-    def run_check(self, *args):
-        return subprocess.run([sys.executable, str(SCRIPT), "-d", str(self.mail), "--lead", "lead", *args],
-                              env=dict(self.env, FIXTURE_DIR=str(self.fixture_dir),
-                                       RULE_CHECK_PS_FILE=str(self.fixture_dir / "ps-live.txt")), capture_output=True,
-                              text=True, timeout=5)
+    def run_check(self, *args, lead="lead"):
+        command = [sys.executable, str(SCRIPT), "-d", str(self.mail)]
+        if lead:
+            command.extend(("--lead", lead))
+        command.extend(args)
+        return subprocess.run(command, env=dict(self.env, FIXTURE_DIR=str(self.fixture_dir),
+                                                 RULE_CHECK_PS_FILE=str(self.fixture_dir / "ps-live.txt")),
+                              capture_output=True, text=True, timeout=5)
 
     def test_clean_live_helper_is_fast_and_read_only(self):
         before = self.helper_log.read_bytes()
-        started = time.monotonic()
         result = self.run_check()
-        elapsed = time.monotonic() - started
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("rule-check: clean", result.stdout)
-        self.assertLess(elapsed, 5)
         self.assertEqual(self.helper_log.read_bytes(), before)
 
     def test_grid_prompt_orphan_and_catalogue_are_violations(self):
@@ -124,6 +126,15 @@ esac
         self.assertNotIn("STRAY-PANE seat='fleet-holder'", result.stdout)
         self.assertNotIn("ORPHAN-WATCH lead", result.stdout)
 
+    def test_main_seat_watcher_without_runner_is_allowed(self):
+        self.write_roster({"main-seat": {"role": "main", "model": "model-a", "runtime": "codex-cli"}})
+        self.helper_log.write_text("[]")
+        self.set_fixture("ps-live.txt", "37093 mail-watch main-seat\n")
+        self.set_fixture("tmux-panes.txt", "")
+        result = self.run_check(lead=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("ORPHAN-WATCH main-seat", result.stdout)
+
     def test_helper_log_and_stale_running_row(self):
         self.set_fixture("ps-live.txt", "")
         result = self.run_check("--json")
@@ -132,7 +143,7 @@ esac
         self.assertTrue(any(v["what"].startswith("helper log says Running") for v in data["violations"]))
 
     def test_done_mail_grace_and_closed_live_process(self):
-        sent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=35)).isoformat()
+        sent = (self.now - dt.timedelta(minutes=35)).isoformat()
         done = self.mail / "lead" / "cur" / "done.md"
         done.write_text(f'---\nfrom: "worker"\nto: "lead"\ntype: "done"\nsent: "{sent}"\n---\nDone\n')
         result = self.run_check()
