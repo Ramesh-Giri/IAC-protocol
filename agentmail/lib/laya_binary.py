@@ -121,7 +121,7 @@ def decide(probabilities, threshold, host, floor=False, cascade=None):
         if cascade is None:
             raise ValueError("low-confidence route requires a strong cascade result")
         for name in low:
-            bits[name] = cascade["tier"] == ("security-critical" if name == "security" else "strong")
+            bits[name] = cascade["tier"] == "security-critical" if name == "security" else cascade["tier"] in {"strong", "security-critical"}
     return {"tier": "security-critical" if floor or bits["security"] else "strong" if bits["strong"] else "routine",
             "host_tools_required": bool(host), "cascade_decisions": low,
             "binary": bits, "floor": bool(floor)}

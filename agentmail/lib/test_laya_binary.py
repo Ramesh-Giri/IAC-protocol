@@ -29,6 +29,12 @@ class BinaryRoutingTests(unittest.TestCase):
         self.assertEqual(result["tier"], "security-critical")
         self.assertEqual(result["cascade_decisions"], ["security"])
 
+    def test_cascade_security_answer_is_expensive_for_strong_decision(self):
+        result = decide({"security": .05, "strong": .55}, .75, False,
+                        cascade={"tier": "security-critical"})
+        self.assertEqual(result["tier"], "strong")
+        self.assertEqual(result["cascade_decisions"], ["strong"])
+
     def test_fallback_threshold_is_strict_and_zero_never_calls(self):
         self.assertEqual(needs_cascade({"security": .75, "strong": .25}, .75), [])
         self.assertEqual(needs_cascade({"security": .5, "strong": .5}, 0), [])
