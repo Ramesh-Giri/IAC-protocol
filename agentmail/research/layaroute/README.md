@@ -120,3 +120,17 @@ The offline cascade collector bounds concurrent one-brief inference calls and ap
 Failures preserve successes for a missing-only retry; gold labels and metadata are never passed to inference.
 Its outcome link joins the existing append-only `events.jsonl` closed event by seat and task ID; an unfinished seat remains explicitly pending.
 A missing cascade is recorded as unavailable and cannot qualify a model override.
+
+Optional host MPS extraction is a compute optimization for the same frozen checkpoint.
+It requires a fixed, label-blind fifty-row input and fresh CPU/MPS extraction into separate directories:
+
+```sh
+python phase3.py --stage device-parity --input <fixed-text-only-sample.jsonl> --output <new-parity-dir>
+python phase3.py --stage features --base <private-data>/phase3 --output <new-mps-feature-dir> --device mps
+```
+
+The second command is allowed only after the comparison passes and its report is independently verified.
+The comparison reports maximum probability/embedding deltas and rejects any zero-shot argmax or declared cascade-threshold change.
+MPS unavailability or CPU fallback retains the original CPU path.
+No checkpoint, tokenizer, pooling method, precision conversion, candidate or validation threshold changes.
+The CPU run continues until the complete separate candidate is verified; MPS never appends to the CPU cache.
