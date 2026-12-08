@@ -292,6 +292,39 @@ class Phase4ContractTests(unittest.TestCase):
                     phase4.request(output)
 
     @unittest.skipUnless(importlib.util.find_spec("torch"), "requires existing study environment")
+    def test_activation_checkpointing_replays_dropout_loss_and_gradients(self):
+        import copy
+        import torch
+        from torch.utils.checkpoint import checkpoint
+        torch.manual_seed(20261208)
+        class Encoder(torch.nn.Module):
+            is_gradient_checkpointing = False
+            def __init__(self):
+                super().__init__()
+                self.block = torch.nn.Sequential(torch.nn.Linear(7, 11), torch.nn.GELU(), torch.nn.Dropout(.4), torch.nn.Linear(11, 3))
+            def activation_checkpointing_enable(self, activation_checkpointing_kwargs):
+                self.checkpoint_kwargs = activation_checkpointing_kwargs
+                self.is_gradient_checkpointing = True
+            def forward(self, value):
+                return checkpoint(self.block, value, **self.checkpoint_kwargs) if self.is_gradient_checkpointing else self.block(value)
+        plain = Encoder().train()
+        replay = copy.deepcopy(plain)
+        phase4_train.enable_activation_checkpointing(replay)
+        self.assertEqual(replay.checkpoint_kwargs, {"use_reentrant": False, "preserve_rng_state": True})
+        inputs = torch.randn(2, 7)
+        target = torch.tensor([0, 2])
+        losses, gradients = [], []
+        for encoder in (plain, replay):
+            torch.manual_seed(9876)
+            loss = torch.nn.functional.cross_entropy(encoder(inputs), target)
+            loss.backward()
+            losses.append(loss.detach())
+            gradients.append([p.grad.detach().clone() for p in encoder.parameters()])
+        torch.testing.assert_close(losses[0], losses[1], rtol=1e-6, atol=1e-7)
+        for left, right in zip(*gradients):
+            torch.testing.assert_close(left, right, rtol=1e-6, atol=1e-7)
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "requires existing study environment")
     def test_full_encoder_updates_reloads_and_resumes_completed_epochs(self):
         import torch
         rows = [self.row("security-critical", True, "a"), self.row("routine", False, "b"), self.row("strong", True, "c"), self.row("routine", False, "d")]
@@ -300,10 +333,20 @@ class Phase4ContractTests(unittest.TestCase):
                 return {"input_ids": [[i % 4 + 1, 1] for i in range(len(texts))], "attention_mask": [[1, 1]] * len(texts)}
             def pad(self, values, **kwargs):
                 return {k: torch.tensor([v[k] for v in values]) for k in values[0]}
+        class TinyEncoder(torch.nn.Embedding):
+            is_gradient_checkpointing = False
+            def activation_checkpointing_enable(self, activation_checkpointing_kwargs):
+                self.checkpoint_kwargs = activation_checkpointing_kwargs
+                self.is_gradient_checkpointing = True
+            def forward(self, ids):
+                if self.is_gradient_checkpointing and self.training and torch.is_grad_enabled():
+                    from torch.utils.checkpoint import checkpoint
+                    return checkpoint(super().forward, ids, **self.checkpoint_kwargs)
+                return super().forward(ids)
         class Tiny(torch.nn.Module):
             def __init__(self):
                 super().__init__()
-                self.encoder = torch.nn.Embedding(8, 4)
+                self.encoder = TinyEncoder(8, 4)
                 self.heads = torch.nn.ModuleDict({name: torch.nn.Linear(4, 2) for name in contract.DECISIONS})
             def forward(self, tokens):
                 pooled = self.encoder(tokens["input_ids"]).mean(1)

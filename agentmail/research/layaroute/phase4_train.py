@@ -85,6 +85,14 @@ def targets_weights(rows):
     return result
 
 
+def enable_activation_checkpointing(encoder):
+    """Replay each encoder layer without retaining its forward activations."""
+    encoder.activation_checkpointing_enable(activation_checkpointing_kwargs={
+        "use_reentrant": False, "preserve_rng_state": True})
+    if not encoder.is_gradient_checkpointing:
+        raise ValueError("encoder activation checkpointing did not enable")
+
+
 def train(rows, request, output, lr, metadata, device):
     from laya_multitask import model_text
     from phase3 import dump, sha
@@ -97,6 +105,7 @@ def train(rows, request, output, lr, metadata, device):
     if device == "mps":
         torch.mps.manual_seed(SEED)
     model, tokenizer = make_model(request["base_checkpoint"], device)
+    enable_activation_checkpointing(model.encoder)
     encoded = tokens_for(tokenizer, [model_text(row, metadata) for row in rows])
     weights = targets_weights(rows)
     optimizer = torch.optim.AdamW([{"params": model.encoder.parameters(), "lr": lr},
@@ -106,7 +115,8 @@ def train(rows, request, output, lr, metadata, device):
                "base_encoder_sha256": base_encoder, "trainable_encoder_parameters": sum(p.numel() for p in model.encoder.parameters() if p.requires_grad),
                "total_encoder_parameters": sum(p.numel() for p in model.encoder.parameters()),
                "weight_diagnostics": {k: {"class_mass": v["class_mass"], "eligible": v["eligible"]} for k, v in weights.items()},
-               "torch_version": str(torch.__version__), "device": device, "seed": SEED}
+               "torch_version": str(torch.__version__), "device": device, "seed": SEED,
+               "activation_checkpointing": {"enabled": True, "use_reentrant": False, "preserve_rng_state": True}}
     output.mkdir(parents=True, exist_ok=True)
     provenance = output / "provenance.json"
     if provenance.exists() and json.loads(provenance.read_text()) != initial:

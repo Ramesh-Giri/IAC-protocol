@@ -114,3 +114,14 @@ Do not filter by label_source or use sensitivity results to select a candidate.
 Report floor-on and floor-off raw-head versus post-cascade scores, the final metric confusions split by each decision's own cascade membership, and per-decision cascade fractions.
 The independent validator also recomputes these holdout diagnostics with its own scorer.
 All sensitivity and attribution diagnostics are non-gating.
+
+## Fixed activation-checkpointing amendment before the qualified run
+
+The first uncheckpointed attempt used private output phase4/build-fit-1208 with request SHA-256 28ca6489a55222579ec8bfe4b327dd6900db1a3b52f9f9abf794224f06705cfc.
+It was stopped under severe memory paging on the sixteen-GiB host before its first twenty-five-update log and before any completed epoch, checkpoint, validation prediction or cascade call.
+Preserve its request, provenance and logs; never resume, score or select any output from it.
+The lead approved one compute-only correction: encoder activation checkpointing with use_reentrant=False and preserve_rng_state=True, preserving dropout replay.
+All eight candidates, float32, microbatch two, accumulation eight, seeds, sample order, optimizer, weights, source/data/floor/scoring contracts stay fixed.
+A tiny encoder test with dropout enabled must show matching losses and gradients within float tolerance, and the independent validator reviews before the fresh run.
+Use a fresh output and request for the checkpointed trajectories; only their epoch-three/five artifacts may enter the frozen grid.
+No AMP, optimizer replacement or further memory change is authorized by this amendment.
