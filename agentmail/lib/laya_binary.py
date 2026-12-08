@@ -6,6 +6,7 @@ No label, network, launcher or site-policy access occurs in this module.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 import re
 
@@ -36,6 +37,7 @@ _HOST = re.compile(
 _EXCLUDE = re.compile(r"(?i)^(?:do not|don't|never|no need to|without|out of scope[: ]|source[- ]only)\b")
 
 
+@lru_cache(maxsize=8192)
 def host_rule(text):
     """Transparent clause-local capability rule, independent of the tier/floor."""
     clauses = re.split(r"[.!?;\n]|,\s*(?:but|instead|and then)\s+", text)
