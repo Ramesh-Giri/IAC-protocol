@@ -2,7 +2,8 @@
 
 The offline collector and live router call exactly this function. It preserves
 execpolicy rules, disables tool-bearing features, validates every event and final
-schema, and records only hashes/structured decisions. Existing plan authentication
+schema, and records only hashes/structured decisions. infer_request also serves
+fixed research contracts without changing the legacy packet/cache. Existing plan authentication
 is used by the named CLI; this module never reads credentials or enables billing.
 """
 from __future__ import annotations
@@ -67,12 +68,17 @@ def validate(row, expected_key):
 
 def infer(text, timeout=120):
     """Run one classification; errors never return a seemingly valid decision."""
+    request = packet(text)
+    return infer_request(request, cache_key(text), hashlib.sha256(contract_text().encode()).hexdigest(), timeout)
+
+
+def infer_request(request, identity, contract_sha256, timeout=120):
+    """Use the same tool-free transport for a caller-pinned one-brief contract."""
     binary = shutil.which("codex")
     if binary is None:
         raise RuntimeError("strong cascade is unavailable")
     if not 1 <= timeout <= 180:
         raise ValueError("cascade timeout must be between 1 and 180 seconds")
-    request = packet(text)
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="laya-inference-") as directory:
         schema = Path(directory) / "response-schema.json"
@@ -103,8 +109,8 @@ def infer(text, timeout=120):
         raise RuntimeError("strong cascade must return exactly one final message")
     label = json.loads(messages[0])
     validate(label, request["brief"]["key"])
-    return {**label, "model": MODEL, "effort": EFFORT, "provider": "codex", "cache_key": cache_key(text),
-            "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest(),
+    return {**label, "model": MODEL, "effort": EFFORT, "provider": "codex", "cache_key": identity,
+            "contract_sha256": contract_sha256,
             "prompt_sha256": hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest(),
             "wall_ms": int((time.monotonic() - start) * 1000), "usage": usage,
             "transport": "one brief; named model; read-only; execpolicy retained; hooks/plugins/apps/shell/multi-agent disabled"}

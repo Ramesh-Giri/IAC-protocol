@@ -58,6 +58,41 @@ class Phase4ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             contract.needed({"security": float("nan"), "strong": .9, "host": .1})
 
+    def test_new_rubric_packet_keeps_legacy_prompt_and_cache_identity(self):
+        import hashlib
+        import laya_cascade as legacy
+        import laya_phase4_cascade as current
+        text = "Produce a GPU training receipt for the fixed script."
+        old_packet = legacy.packet(text)
+        old_key = legacy.cache_key(text)
+        new = current.packet(text)
+        self.assertNotEqual(current.cache_key(text), old_key)
+        self.assertEqual(current.MODEL, legacy.MODEL)
+        self.assertEqual(current.EFFORT, legacy.EFFORT)
+        self.assertEqual(hashlib.sha256(new["contract"].encode()).hexdigest(), current.RUBRIC_SHA)
+        self.assertIn("S1-S8", new["contract"])
+        self.assertIn("a GPU", new["contract"])
+        self.assertEqual(legacy.packet(text), old_packet)
+        self.assertEqual(legacy.cache_key(text), old_key)
+        # Transport is shared, with separate full-prompt cache identity.
+        with mock.patch.object(current, "infer_request", return_value={"fixture": True}) as infer:
+            current.infer(text)
+        self.assertEqual(infer.call_args.args[:3], (new, current.cache_key(text), current.RUBRIC_SHA))
+
+    def test_attribution_partitions_final_confusions_by_own_cascade(self):
+        rows = [self.row("security-critical", True, "a"), self.row("strong", False, "b"), self.row("routine", False, "c")]
+        values = [{"security": .51, "strong": .99, "host": .51}, {"security": .01, "strong": .51, "host": .01},
+                  {"security": .01, "strong": .01, "host": .01}]
+        cascades = [{"tier": "security-critical", "host_tools_required": True}, {"tier": "strong", "host_tools_required": False}, None]
+        decisions = phase4.outputs_for(rows, values, cascades)
+        report = phase4.attribution(rows, values, decisions)
+        for name in contract.DECISIONS:
+            item = report[name]
+            for key in ("tp", "tn", "fp", "fn"):
+                self.assertEqual(item["final_metric"][key], item["cascade_decided_final"][key] + item["head_decided_final"][key])
+        self.assertEqual(report["host"]["cascade_fraction"], 1/3)
+        self.assertEqual(report["strong"]["cascade_fraction"], .5)
+
     def test_fixed_grid_and_confidence_boundary(self):
         self.assertEqual(len(contract.CANDIDATES), 8)
         self.assertEqual(len({contract.candidate_id(c) for c in contract.CANDIDATES}), 8)
@@ -87,7 +122,7 @@ class Phase4ContractTests(unittest.TestCase):
         p = {"security": .1, "strong": .1, "host": .5}
         with self.assertRaises(ValueError):
             phase4.outputs_for([row], [p], [None])
-        from laya_cascade import cache_key, packet
+        from laya_phase4_cascade import cache_key, packet
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cache.jsonl"
             record = {"cache_key": cache_key(row["task_text"]), "key": packet(row["task_text"])["brief"]["key"],
@@ -146,6 +181,9 @@ class Phase4ContractTests(unittest.TestCase):
                 raw = [{"id": split + str(i), "family_id": split + str(i), "task_text": "Fixture brief " + split + str(i),
                         "security_critical": "yes" if i % 4 < 2 else "no", "strength": "strong" if i % 4 == 2 else "cheap",
                         "host_tools_required": "yes" if i % 2 == 0 else "no", "metadata": {"project": "fixture"}} for i in range(count)]
+                for record in raw:
+                    labels = {k: record[k] for k in ("security_critical", "strength", "host_tools_required")}
+                    record.update(labels_a_opus=labels, labels_b_sol=labels)
                 (base / "data" / (split + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in raw))
             (home / "model-tiers.json").write_text("{}")
             identity = phase4.p3.feature_identity(checkpoint)
@@ -157,8 +195,9 @@ class Phase4ContractTests(unittest.TestCase):
                 key = hashlib.sha256(json.dumps({"identity": identity, "text": row["task_text"]}, sort_keys=True).encode()).hexdigest()
                 feature_rows.append({"key": key, "embedding": [1., 0., 0.], "probabilities": {"security": .99, "strong": .99, "host": .99}})
             (baseline / "features.jsonl").write_text("".join(json.dumps(r) + "\n" for r in feature_rows))
+            (baseline / "cascade.jsonl").write_text("")
             phase4.p3.dump(baseline / "frozen-router.json", {"choice": {"predictor": "zero-shot", "threshold": .75, "host_mode": "learned"},
-                "artifacts_sha256": {name: phase4.p3.sha(baseline / name) for name in ("feature-contract.json", "head-0.1.json", "features.jsonl")}})
+                "artifacts_sha256": {name: phase4.p3.sha(baseline / name) for name in ("feature-contract.json", "head-0.1.json", "features.jsonl", "cascade.jsonl")}})
             with mock.patch.dict(os.environ):
                 phase4.prepare(base, checkpoint, baseline, output, privacy)
                 req = phase4.request(output)
@@ -178,6 +217,10 @@ class Phase4ContractTests(unittest.TestCase):
                 (output / "cascade.jsonl").write_text("")
                 selected = phase4.select(output)
                 self.assertTrue(selected["validation_passes"])
+                selection_report = json.loads((output / "selection.json").read_text())
+                self.assertTrue(selection_report["sensitivity"]["floor_on"]["non_gating"])
+                self.assertEqual(selection_report["sensitivity"]["floor_on"]["opus_only"]["security_recall"], 1.)
+                self.assertIn("cascade_decided_final", selection_report["attribution"]["floor_on"]["host"])
                 self.assertEqual(selected["choice"], contract.CANDIDATES[0])
                 phase4.freeze(output)
                 frozen = json.loads((output / "frozen-router.json").read_text())
@@ -192,6 +235,9 @@ class Phase4ContractTests(unittest.TestCase):
                 raw = [{"id": "eval" + str(i), "family_id": "eval" + str(i), "task_text": "New evaluation fixture " + str(i),
                         "security_critical": "yes" if i < 2 else "no", "strength": "strong" if i == 2 else "cheap",
                         "host_tools_required": "yes" if i % 2 == 0 else "no"} for i in range(4)]
+                for record in raw:
+                    labels = {k: record[k] for k in ("security_critical", "strength", "host_tools_required")}
+                    record.update(labels_a_opus=labels, labels_b_sol=labels)
                 evaluation_input.write_text("".join(json.dumps(r) + "\n" for r in raw))
                 eval_rows = phase4.read_rows(evaluation_input)
                 eval_probabilities = [{"security": .99 if i < 2 else .01, "strong": .99 if i == 2 else .01, "host": .5} for i in range(4)]
@@ -202,7 +248,7 @@ class Phase4ContractTests(unittest.TestCase):
                     (dest / "features.jsonl").write_text("fixed features")
                     (dest / "feature-contract.json").write_text("fixed contract")
                     return []
-                from laya_cascade import cache_key, packet, contract_text, MODEL, EFFORT
+                from laya_phase4_cascade import cache_key, packet, contract_text, MODEL, EFFORT
                 attempts = []
                 def infer(text, timeout):
                     attempts.append(text)
@@ -216,7 +262,7 @@ class Phase4ContractTests(unittest.TestCase):
                 with mock.patch.object(phase4_train, "predict", return_value=eval_probabilities) as predict, \
                      mock.patch.object(phase4.p3, "extract", side_effect=features) as extract, \
                      mock.patch.object(phase4.p3, "predict", return_value=baseline_prediction), \
-                     mock.patch("laya_cascade.infer", side_effect=infer):
+                     mock.patch("laya_phase4_cascade.infer", side_effect=infer):
                     with self.assertRaisesRegex(RuntimeError, "successful records retained"):
                         phase4.evaluate(evaluation_input, output / "frozen-router.json", dest, "cpu")
                     ready_hash = phase4.p3.sha(dest / "inference-ready.json")

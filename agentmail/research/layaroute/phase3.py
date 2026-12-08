@@ -5,6 +5,8 @@ Train/validation stages read only data/train.jsonl and data/validation.jsonl.
 The separate evaluate stage accepts the validator's explicit evaluation input.
 All briefs, features, heads and scores are private overlay artifacts; this tool
 never launches seats, activates routing, changes labels, merges or pushes.
+The collector also accepts a separately pinned research classifier/cache name,
+while its default phase-3 prompt and cache semantics remain unchanged.
 """
 from __future__ import annotations
 
@@ -273,10 +275,13 @@ def predict(features, artifacts):
     return result
 
 
-def collect_requests(request_rows, out):
+def collect_requests(request_rows, out, classifier=None, cache_name="cascade.jsonl"):
     """Bounded tool-free inference; only the caller thread appends cache records."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    from laya_cascade import MODEL, EFFORT, cache_key, infer, packet, contract_text
+    if classifier is None:
+        import laya_cascade as classifier
+    MODEL, EFFORT = classifier.MODEL, classifier.EFFORT
+    cache_key, infer, packet, contract_text = classifier.cache_key, classifier.infer, classifier.packet, classifier.contract_text
     for row in request_rows:
         text = row["task_text"]
         expected = {"cache_key": cache_key(text), "model": MODEL, "effort": EFFORT,
@@ -284,7 +289,7 @@ def collect_requests(request_rows, out):
                     "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()}
         if any(key in row and row[key] != value for key, value in expected.items()):
             raise ValueError("blind cascade packet identity mismatch")
-    path = out / "cascade.jsonl"
+    path = out / cache_name
     cached = {r["cache_key"] for r in jsonl(path)} if path.exists() else set()
     pending = {cache_key(row["task_text"]): row["task_text"] for row in request_rows
                if cache_key(row["task_text"]) not in cached}
@@ -302,16 +307,19 @@ def collect_requests(request_rows, out):
                 errors += 1
                 failure = {"cache_key": futures[future], "error_type": type(exc).__name__,
                            "error": sanitize_text(str(exc), 500)}
-                with (out / "cascade-failures.jsonl").open("a") as stream:
+                with (out / ((cache_name[:-6] if cache_name.endswith(".jsonl") else cache_name) + "-failures.jsonl")).open("a") as stream:
                     stream.write(json.dumps(failure, sort_keys=True) + "\n")
             print(f"cascade: {i + 1}/{len(futures)}; failed={errors}", file=sys.stderr, flush=True)
     if errors:
         raise RuntimeError("cascade calls failed; successful records retained, rerun this stage to fill missing entries")
 
 
-def blind_packets(request_rows, path):
+def blind_packets(request_rows, path, classifier=None):
     """Bind blind inputs to the exact named model, contract and prompt identities."""
-    from laya_cascade import MODEL, EFFORT, cache_key, packet, contract_text
+    if classifier is None:
+        import laya_cascade as classifier
+    MODEL, EFFORT = classifier.MODEL, classifier.EFFORT
+    cache_key, packet, contract_text = classifier.cache_key, classifier.packet, classifier.contract_text
     blind = [{"task_text": row["task_text"], "cache_key": cache_key(row["task_text"]), "model": MODEL, "effort": EFFORT,
               "prompt_sha256": hashlib.sha256(json.dumps(packet(row["task_text"]), sort_keys=True).encode()).hexdigest(),
               "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()} for row in request_rows]

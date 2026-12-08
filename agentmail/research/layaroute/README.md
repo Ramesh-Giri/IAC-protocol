@@ -173,3 +173,10 @@ It never reads prior holdout reports or caches.
 A failed cascade can resume in that same destination with matching input/freeze hashes, reusing byte-identical saved probabilities/features and filling only missing cascade keys.
 A completed evaluation cannot repeat.
 No command changes the roster or enables advisory routing.
+
+Phase-4 learned-candidate cascades use `laya_phase4_cascade.py` and the verbatim, hash-locked `PHASE4-RUBRIC.md`.
+The shared transport still uses one named tool-free gpt-6.1-sol/high call per brief.
+Learned-candidate validation starts a fresh `cascade.jsonl` with the new prompt identity.
+The comparison baseline keeps its phase-3 prompt and a separate `baseline-cascade.jsonl`; validation may reuse that frozen validation cache.
+Holdout calls for both prompt paths are fresh and stored separately inside the same resumable evaluation directory.
+Reports include non-gating Opus-only and per-target agreement sensitivity, raw-versus-cascade scores, and final metric confusions partitioned by each decision's own cascade membership.

@@ -97,3 +97,20 @@ A completed report cannot be repeated, and no new destination is a retry.
 P4-B freezes the validation-prediction device and refuses a different evaluation device.
 No alternate-device parity exception is implemented in this phase.
 These changes preserve the one fixed cohort and search and are committed before fitting.
+
+## Fixed rubric-bound cascade amendment before fitting
+
+The lead requires the phase-4 cascade prompt to include the verbatim phase-4 labelling rubric, without any labelled validation or holdout example.
+Tracked PHASE4-RUBRIC.md is byte-identical to that rubric, SHA-256 52757a4b1eafaba4f120af7d2027f6e01afd5a9a1be0f8f7a48f931b5d48c37a.
+The model remains gpt-6.1-sol/high, one brief per call, tools disabled and the confidence threshold stays 0.75.
+Learned candidates use fresh validation calls with the new full-prompt identity.
+The frozen phase-3 baseline keeps its original prompt and separate validation cache.
+Both holdout prompt paths collect fresh answers, in separate files within the same single evaluation run.
+The search stays exactly eight learned candidates.
+
+Non-sol sensitivity uses labels_a_opus for all three targets on the whole cohort, with Opus security determining Opus-only strength eligibility.
+The agreed subset is per-target agreement between labels_a_opus and labels_b_sol; agreed-strength uses the primary non-security gold eligibility.
+Do not filter by label_source or use sensitivity results to select a candidate.
+Report floor-on and floor-off raw-head versus post-cascade scores, the final metric confusions split by each decision's own cascade membership, and per-decision cascade fractions.
+The independent validator also recomputes these holdout diagnostics with its own scorer.
+All sensitivity and attribution diagnostics are non-gating.

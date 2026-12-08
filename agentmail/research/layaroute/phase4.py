@@ -22,11 +22,14 @@ sys.path.insert(0, str(ROOT / "agentmail/lib"))
 from laya_contract import sanitize_text
 from laya_multitask import CANDIDATES, FLOOR_SHA, candidate_id, decide, needed
 import phase3 as p3
+import laya_cascade as legacy_cascade
+import laya_phase4_cascade as phase4_cascade
 
 VERSION = "4.0.0"
 SOURCE_FILES = (*p3.SOURCE_FILES, "agentmail/lib/laya_multitask.py",
                 "agentmail/research/layaroute/PHASE4.md", "agentmail/research/layaroute/phase4.py",
-                "agentmail/research/layaroute/phase4_train.py")
+                "agentmail/research/layaroute/phase4_train.py", "agentmail/lib/laya_phase4_cascade.py",
+                "agentmail/research/layaroute/PHASE4-RUBRIC.md")
 
 
 def source_hashes():
@@ -94,7 +97,7 @@ def prepare(base, checkpoint, baseline_dir, output, privacy_terms):
     if baseline["choice"] != {"predictor": "zero-shot", "threshold": .75, "host_mode": "learned"}:
         raise ValueError("phase3 frozen zero-shot baseline required")
     baseline_files = {name: p3.sha(baseline_dir / name) for name in
-                      ("frozen-router.json", "feature-contract.json", "head-0.1.json", "features.jsonl")}
+                      ("frozen-router.json", "feature-contract.json", "head-0.1.json", "features.jsonl", "cascade.jsonl")}
     for name in baseline_files.keys() - {"frozen-router.json"}:
         if baseline_files[name] != baseline["artifacts_sha256"][name]:
             raise ValueError("phase3 baseline artifact mismatch")
@@ -110,6 +113,8 @@ def prepare(base, checkpoint, baseline_dir, output, privacy_terms):
              "bars": p3.BARS, "holdout_opened_by_builder": False,
              "privacy_terms": str(privacy_terms.resolve()), "privacy_terms_sha256": p3.sha(privacy_terms)}
     output.mkdir(parents=True)
+    import shutil
+    shutil.copyfile(baseline_dir / "cascade.jsonl", output / "baseline-cascade.jsonl")
     p3.dump(output / "request.json", value)
     return {"status": "prepared", "candidates": len(CANDIDATES), "request_sha256": p3.sha(output / "request.json")}
 
@@ -195,15 +200,18 @@ def cascade_packets(output):
     validation = read_rows(Path(req["data_base"]) / "data/validation.jsonl")
     values = predictions(output, validation, req)
     baseline = baseline_predictions(validation, req, output / "baseline-features")
-    wanted = [row for i, row in enumerate(validation) if
-              any(needed(v[i], False) for v in values) or p3.needs_cascade(baseline["zero-shot"][i], .75, False)]
+    wanted = [row for i, row in enumerate(validation) if any(needed(v[i], False) for v in values)]
+    baseline_wanted = [row for i, row in enumerate(validation) if p3.needs_cascade(baseline["zero-shot"][i], .75, False)]
     p3.dump(output / "baseline-validation.json", {"task_ids": [r["task_id"] for r in validation], "predictions": baseline})
-    return p3.blind_packets(wanted, output / "cascade-inputs.jsonl")
+    result = p3.blind_packets(wanted, output / "cascade-inputs.jsonl", classifier=phase4_cascade)
+    baseline_result = p3.blind_packets(baseline_wanted, output / "baseline-cascade-inputs.jsonl")
+    return {"phase4_briefs": result["briefs"], "baseline_briefs": baseline_result["briefs"], "input_sha256": result["input_sha256"]}
 
 
-def verified_cascades(rows, path):
+def verified_cascades(rows, path, classifier=phase4_cascade):
     import hashlib
-    from laya_cascade import MODEL, EFFORT, cache_key, packet, contract_text, validate
+    MODEL, EFFORT = classifier.MODEL, classifier.EFFORT
+    cache_key, packet, contract_text, validate = classifier.cache_key, classifier.packet, classifier.contract_text, classifier.validate
     records = p3.jsonl(path) if path.exists() else []
     cache = {}
     for record in records:
@@ -278,6 +286,64 @@ def intervals(rows, outputs, chosen, repetitions=2000, nested=500):
             "limitation": "Fixed fitted encoder candidates and training cohort; nested estimates measure selection optimism, not refit uncertainty."}
 
 
+def attribution(rows, values, decisions):
+    result = {}
+    for name in ("security", "strong", "host"):
+        indices = [i for i, r in enumerate(rows) if name != "strong" or r["tier"] != "security-critical"]
+        gold = {i: rows[i]["host_tools_required"] if name == "host" else
+                   rows[i]["tier"] == ("security-critical" if name == "security" else "strong") for i in indices}
+        final = {i: decisions[i]["host_tools_required"] if name == "host" else
+                    decisions[i]["tier"] == "security-critical" if name == "security" else
+                    decisions[i]["tier"] in {"strong", "security-critical"} for i in indices}
+        cascade_indices = [i for i in indices if name in decisions[i]["cascade_decisions"]]
+        head_indices = [i for i in indices if name not in decisions[i]["cascade_decisions"]]
+        result[name] = {
+            "eligible_rows": len(indices),
+            "cascade_fraction": len(cascade_indices) / len(indices) if indices else None,
+            "all_rows_cascade_fraction": sum(name in d["cascade_decisions"] for d in decisions) / len(rows) if rows else None,
+            "raw_binary_head": p3.binary_score([gold[i] for i in indices], [values[i][name] >= .5 for i in indices]),
+            "post_cascade_binary": p3.binary_score([gold[i] for i in indices], [decisions[i]["binary"][name] for i in indices]),
+            "final_metric": p3.binary_score([gold[i] for i in indices], [final[i] for i in indices]),
+            "cascade_decided_final": p3.binary_score([gold[i] for i in cascade_indices], [final[i] for i in cascade_indices]),
+            "head_decided_final": p3.binary_score([gold[i] for i in head_indices], [final[i] for i in head_indices]),
+        }
+    result["limitation"] = "Groups use each decision's own cascade membership; no-own-cascade groups include floor and cross-decision tier promotions."
+    return result
+
+
+def sensitivity(path, rows, decisions):
+    raw = p3.jsonl(path)
+    if len(raw) != len(rows):
+        raise ValueError("sensitivity cohort row mismatch")
+    opus_rows, labels = [], []
+    for source, row in zip(raw, rows):
+        if source.get("id", source.get("task_id")) != row["task_id"]:
+            raise ValueError("sensitivity cohort identity mismatch")
+        pair = []
+        for field in ("labels_a_opus", "labels_b_sol"):
+            value = source.get(field)
+            if not isinstance(value, dict) or value.get("strength") not in {"cheap", "strong"}:
+                raise ValueError("mandatory sensitivity labels absent or invalid: " + field)
+            pair.append({"security": p3.target(value.get("security_critical")), "strong": value["strength"] == "strong",
+                         "host": p3.target(value.get("host_tools_required"))})
+        a, b = pair
+        opus_rows.append({**row, "tier": "security-critical" if a["security"] else "strong" if a["strong"] else "routine",
+                          "host_tools_required": a["host"]})
+        labels.append((a, b))
+    agreed = {}
+    for name in ("security", "strong", "host"):
+        indices = [i for i, (a, b) in enumerate(labels) if a[name] == b[name]
+                   and (name != "strong" or rows[i]["tier"] != "security-critical")]
+        predicted = [decisions[i]["host_tools_required"] if name == "host" else
+                     decisions[i]["tier"] == "security-critical" if name == "security" else
+                     decisions[i]["tier"] in {"strong", "security-critical"} for i in indices]
+        agreed[name] = p3.binary_score([labels[i][0][name] for i in indices], predicted)
+    agreed.update(security_recall=agreed["security"]["recall"], security_precision=agreed["security"]["precision"],
+                  complexity_ba=agreed["strong"]["ba"], host_recall=agreed["host"]["recall"])
+    return {"non_gating": True, "opus_only": p3.score(opus_rows, decisions), "agreed_per_target": agreed,
+            "eligibility": "Opus-only uses Opus security for strength eligibility; agreed-strength uses primary non-security gold and per-target Opus/Sol agreement."}
+
+
 def select(output):
     req = request(output)
     rows = read_rows(Path(req["data_base"]) / "data/validation.jsonl")
@@ -292,12 +358,17 @@ def select(output):
     if baseline["task_ids"] != [r["task_id"] for r in rows]:
         raise ValueError("baseline validation row order mismatch")
     bp = baseline["predictions"]
+    baseline_cascade = verified_cascades(rows, output / "baseline-cascade.jsonl", legacy_cascade)
     bc = {"predictor": "zero-shot", "host_mode": "learned", "threshold": .75}
-    baseline_on = p3.decisions(rows, bp["zero-shot"], bc, cascade, bp["head-0.1"])
-    baseline_off = p3.decisions(rows, bp["zero-shot"], bc, cascade, bp["head-0.1"], False)
+    baseline_on = p3.decisions(rows, bp["zero-shot"], bc, baseline_cascade, bp["head-0.1"])
+    baseline_off = p3.decisions(rows, bp["zero-shot"], bc, baseline_cascade, bp["head-0.1"], False)
     report = {"version": 4, "chosen_index": chosen, "choice": CANDIDATES[chosen], "validation": trials[chosen]["score"],
               "trials": trials, "baseline": {"choice": bc, "floor_on": p3.score(rows, baseline_on), "floor_off": p3.score(rows, baseline_off)},
               "uncertainty": intervals(rows, outputs, chosen), "request_sha256": req["request_sha256"]}
+    floor_off = outputs_for(rows, values[chosen], cascade, False)
+    report["attribution"] = {"floor_on": attribution(rows, values[chosen], outputs[chosen]), "floor_off": attribution(rows, values[chosen], floor_off)}
+    validation_path = Path(req["data_base"]) / "data/validation.jsonl"
+    report["sensitivity"] = {"floor_on": sensitivity(validation_path, rows, outputs[chosen]), "floor_off": sensitivity(validation_path, rows, floor_off)}
     p3.dump(output / "selection.json", report)
     p3.dump(output / "validation-decisions.json", {"task_ids": [r["task_id"] for r in rows], "chosen": outputs[chosen],
             "chosen_floor_off": outputs_for(rows, values[chosen], cascade, False), "baseline": baseline_on})
@@ -314,7 +385,7 @@ def freeze(output):
         raise ValueError("all validation predictions must share one supported device")
     prediction_device = next(iter(devices))
     # Bind all candidates, not just the winner, to the evidence used for selection.
-    paths = {"request.json", "selection.json", "validation-decisions.json", "baseline-validation.json", "cascade-inputs.jsonl", "cascade.jsonl"}
+    paths = {"request.json", "selection.json", "validation-decisions.json", "baseline-validation.json", "cascade-inputs.jsonl", "cascade.jsonl", "baseline-cascade-inputs.jsonl", "baseline-cascade.jsonl"}
     for c in CANDIDATES:
         paths.update((str(prediction_file(output, c).relative_to(output)),
                       str(checkpoint_path(output, c).relative_to(output)),
@@ -388,10 +459,10 @@ def evaluate(input_path, freeze_path, destination, device):
             raise ValueError("completed evaluation refuses repeat")
         if not fresh and not (destination / "inference-ready.json").exists():
             raise ValueError("unfinished inference cannot repeat; only missing cascade records may resume")
-        return evaluate_run(rows, req, config, output, destination, identity, device)
+        return evaluate_run(rows, req, config, output, destination, identity, device, input_path)
 
 
-def evaluate_run(rows, req, config, output, destination, identity, device):
+def evaluate_run(rows, req, config, output, destination, identity, device, input_path):
     ids = [r["task_id"] for r in rows]
     ready_path = destination / "inference-ready.json"
     learned_path = destination / "learned-probabilities.json"
@@ -427,26 +498,34 @@ def evaluate_run(rows, req, config, output, destination, identity, device):
         head = json.loads((Path(req["baseline_dir"]) / "head-0.1.json").read_text())
         bp = p3.predict(features, {"head-0.1": head})
         atomic_dump(baseline_path, bp)
-        wanted = [r for i, r in enumerate(rows) if needed(values[i], False) or p3.needs_cascade(bp["zero-shot"][i], .75, False)]
-        p3.blind_packets(wanted, destination / "cascade-inputs.jsonl")
+        wanted = [r for i, r in enumerate(rows) if needed(values[i], False)]
+        baseline_wanted = [r for i, r in enumerate(rows) if p3.needs_cascade(bp["zero-shot"][i], .75, False)]
+        p3.blind_packets(wanted, destination / "cascade-inputs.jsonl", classifier=phase4_cascade)
+        p3.blind_packets(baseline_wanted, destination / "baseline-cascade-inputs.jsonl")
         names = ("learned-probabilities.json", "baseline-predictions.json", "baseline-features/features.jsonl",
-                 "baseline-features/feature-contract.json", "cascade-inputs.jsonl")
+                 "baseline-features/feature-contract.json", "cascade-inputs.jsonl", "baseline-cascade-inputs.jsonl")
         atomic_dump(ready_path, {"identity": identity, "task_ids": ids, "artifacts": {name: p3.sha(destination / name) for name in names}})
     # Validate successes before a missing-only retry. No old holdout cache is used.
     cascade = verified_cascades(rows, destination / "cascade.jsonl")
     packets = p3.jsonl(destination / "cascade-inputs.jsonl")
-    p3.collect_requests(packets, destination)
+    p3.collect_requests(packets, destination, classifier=phase4_cascade)
+    baseline_cascade = verified_cascades(rows, destination / "baseline-cascade.jsonl", legacy_cascade)
+    baseline_packets = p3.jsonl(destination / "baseline-cascade-inputs.jsonl")
+    p3.collect_requests(baseline_packets, destination, cache_name="baseline-cascade.jsonl")
+    baseline_cascade = verified_cascades(rows, destination / "baseline-cascade.jsonl", legacy_cascade)
     cascade = verified_cascades(rows, destination / "cascade.jsonl")
     on, off = outputs_for(rows, values, cascade), outputs_for(rows, values, cascade, False)
     bc = {"predictor": "zero-shot", "host_mode": "learned", "threshold": .75}
-    baseline_on = p3.decisions(rows, bp["zero-shot"], bc, cascade, bp["head-0.1"])
-    baseline_off = p3.decisions(rows, bp["zero-shot"], bc, cascade, bp["head-0.1"], False)
+    baseline_on = p3.decisions(rows, bp["zero-shot"], bc, baseline_cascade, bp["head-0.1"])
+    baseline_off = p3.decisions(rows, bp["zero-shot"], bc, baseline_cascade, bp["head-0.1"], False)
     report = {**identity, "choice": config["choice"],
               "floor_on": p3.score(rows, on), "floor_off": p3.score(rows, off), "raw": p3.score(rows, outputs_for(rows, values, cascade, False, True)),
               "baseline": {"floor_on": p3.score(rows, baseline_on), "floor_off": p3.score(rows, baseline_off)},
               "uncertainty": intervals(rows, [on], 0, nested=0), "task_ids": ids,
               "decisions": on, "decisions_floor_off": off, "baseline_decisions": baseline_on, "probabilities": values,
-              "fresh_cascade_briefs": len(packets)}
+              "fresh_phase4_cascade_briefs": len(packets), "fresh_baseline_cascade_briefs": len(baseline_packets)}
+    report["attribution"] = {"floor_on": attribution(rows, values, on), "floor_off": attribution(rows, values, off)}
+    report["sensitivity"] = {"floor_on": sensitivity(input_path, rows, on), "floor_off": sensitivity(input_path, rows, off)}
     checked(output, config["artifacts"])
     checked(destination, json.loads(ready_path.read_text())["artifacts"])
     request(output)
@@ -505,8 +584,10 @@ def main():
             result = cascade_packets(args.output)
         elif args.stage == "collect":
             request(args.output)
-            p3.collect_requests(p3.jsonl(args.output / "cascade-inputs.jsonl"), args.output)
+            p3.collect_requests(p3.jsonl(args.output / "cascade-inputs.jsonl"), args.output, classifier=phase4_cascade)
             (args.output / "cascade.jsonl").touch(exist_ok=True)
+            p3.collect_requests(p3.jsonl(args.output / "baseline-cascade-inputs.jsonl"), args.output, cache_name="baseline-cascade.jsonl")
+            (args.output / "baseline-cascade.jsonl").touch(exist_ok=True)
             request(args.output)
             result = {"status": "cascade_complete"}
         elif args.stage == "select":
