@@ -67,7 +67,7 @@ The holdout host bar scores the frozen route's emitted host flag even if validat
 
 ## Fixed family weighting amendment before fitting
 
-The lead explicitly directed family weighting after the data-owner handoff disclosed a 244-row training family.
+The lead explicitly directed family weighting after the data-owner handoff disclosed a large repeated training family.
 This is one fixed training rule applied to every existing learned candidate, not another search dimension.
 Each binary class has total loss weight 0.5.
 Within each class, every represented family receives equal weight, shared equally among that family's rows of that class.
