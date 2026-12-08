@@ -6,6 +6,8 @@ Not bin/iac-bootstrap, which clones the project checkouts.
 import argparse
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 import shutil
 import subprocess
@@ -143,6 +145,119 @@ def report(install=False, reviewed_installers=None):
                      if pending else "All tools detected; authentication and runtime behavior are not checked.")}
 
 
+PLUGIN_MANIFEST = Path(__file__).with_name("optional_plugins.json")
+
+
+def load_plugins():
+    """Validate the fixed catalog before using its paths or commands."""
+    entries = json.loads(PLUGIN_MANIFEST.read_text())
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Invalid plugin catalog")
+    seen = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid plugin entry")
+        name = item.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name) or name in seen:
+            raise ValueError("Invalid or duplicate plugin name")
+        seen.add(name)
+        for field in ("upstream", "license", "attribution", "notes"):
+            if not isinstance(item.get(field), str) or not item[field]:
+                raise ValueError(f"Invalid {field} for {name}")
+        if not item["upstream"].startswith("https://github.com/") or type(item.get("needs_account")) is not bool:
+            raise ValueError(f"Invalid upstream or account flag for {name}")
+        skills = item.get("skills")
+        if not isinstance(skills, list):
+            raise ValueError(f"Invalid skills for {name}")
+        if item.get("kind") == "skill":
+            if not re.fullmatch(r"[0-9a-f]{40}", item.get("commit") or "") or not skills:
+                raise ValueError(f"Invalid commit or skills for {name}")
+            if any(not isinstance(path, str) or not re.fullmatch(r"skills/[a-z0-9-]+", path) for path in skills):
+                raise ValueError(f"Invalid skill path for {name}")
+        elif item.get("kind") == "mcp":
+            if skills or item.get("commit") is not None or item.get("url") != "https://21st.dev/api/mcp":
+                raise ValueError(f"Invalid MCP entry for {name}")
+        else:
+            raise ValueError(f"Invalid kind for {name}")
+    return {item["name"]: item for item in entries}
+
+
+def plugin_rows(names):
+    catalog = load_plugins()
+    unknown = set(names) - set(catalog)
+    if unknown:
+        raise ValueError("Unknown plugins: " + ", ".join(sorted(unknown)))
+    return [catalog[name] for name in dict.fromkeys(names)]
+
+
+def plugin_plan(entries):
+    home = Path.home()
+    for item in entries:
+        print(f"{item['name']} ({item['kind']}; {item['license']}): {item['notes']}")
+        if item["kind"] == "mcp":
+            cmd = ["claude", "mcp", "add", "--transport", "http", "--scope", "user", item["name"], item["url"]]
+            print("  add (only with install --yes): " + shlex.join(cmd))
+            print("  undo: " + shlex.join(["claude", "mcp", "remove", "--scope", "user", item["name"]]) + "; revoke access on 21st.dev")
+        else:
+            print(f"  fetch: {item['upstream']} @ {item['commit']}")
+            print(f"  attribution: {item['attribution']}")
+            for path in item["skills"]:
+                name = Path(path).name
+                dest = home / ".agents" / "skills" / name
+                existing = any(os.path.lexists(home / root / "skills" / name) for root in (".agents", ".claude"))
+                print(f"  {'skip existing' if existing else 'install'}: {dest}")
+                if not existing:
+                    print("  undo: " + shlex.join(["rm", "-rf", str(dest)]))
+
+
+def install_plugins(entries, yes=False):
+    home = Path.home()
+    for item in entries:
+        if item["kind"] == "mcp":
+            if not yes:
+                print(f"  {item['name']}: skipped; pass --yes to run MCP registration")
+                continue
+            subprocess.run(["claude", "mcp", "add", "--transport", "http", "--scope", "user", item["name"], item["url"]], check=True, stdin=subprocess.DEVNULL)
+            continue
+        pending = [path for path in item["skills"] if not any(
+            os.path.lexists(home / root / "skills" / Path(path).name) for root in (".agents", ".claude"))]
+        if not pending:
+            continue
+        cache = home / ".cache" / "iac-optional-plugins"
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=item["name"] + "-", dir=cache) as directory:
+            repo = Path(directory)
+            def git(*args):
+                return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo,
+                                      check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600).stdout.strip()
+            git("init", "-q")
+            git("fetch", "--depth=1", "--no-tags", item["upstream"], item["commit"])
+            git("checkout", "--detach", "FETCH_HEAD")
+            if git("rev-parse", "HEAD") != item["commit"]:
+                raise RuntimeError(f"Commit pin mismatch for {item['name']}")
+            license_file = repo / "LICENSE"
+            if not license_file.is_file() or license_file.is_symlink():
+                raise RuntimeError(f"Missing LICENSE for {item['name']}")
+            for path in pending:
+                source = repo / path
+                if not source.is_dir() or source.is_symlink() or any(p.is_symlink() for p in source.rglob("*")):
+                    raise RuntimeError(f"Invalid skill directory: {path}")
+                dest = home / ".agents" / "skills" / source.name
+                # Recheck both namespaces immediately before the exclusive copy.
+                if any(os.path.lexists(home / root / "skills" / source.name) for root in (".agents", ".claude")):
+                    print(f"  skip existing: {source.name}")
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copytree(source, dest)
+                except FileExistsError:
+                    print(f"  skip existing: {source.name}")
+                    continue
+                shutil.copyfile(license_file, dest / "UPSTREAM-LICENSE")
+                (dest / "UPSTREAM-ATTRIBUTION.txt").write_text(item["attribution"] + "\nSource: " + item["upstream"] + "\nCommit: " + item["commit"] + "\n")
+                print(f"  installed: {dest}")
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         print("error: " + json.dumps(message))
@@ -154,12 +269,33 @@ def main(argv=None):
     parser = Parser(description="Inspect the IAC tool stack; optionally install missing helpers.",
                     allow_abbrev=False,
                     epilog=f"Example: {FLAG}=1 agentmail-bootstrap --json")
+    parser.add_argument("--plugins", nargs="+", metavar="ACTION_OR_NAME", help="list, plan NAME..., or install NAME... optional plugins")
+    parser.add_argument("--yes", action="store_true", help="run requested MCP registration")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of a compact table")
     parser.add_argument("--install", action="store_true", help="install missing tools (default: plan only)")
     parser.add_argument("--reviewed-installers", metavar="DIR",
                         help="confirm review of iac-<tool>-install.sh files in DIR; requires --install")
     parser.add_argument("-v", "-V", "--version", action="version", version="0.1.0")
     args = parser.parse_args(argv)
+    if args.plugins:
+        if args.install or args.reviewed_installers or args.json:
+            parser.error("--plugins cannot be combined with --install, --reviewed-installers or --json")
+        action, *names = args.plugins
+        if action not in ("list", "plan", "install") or (action == "list" and names) or (action != "list" and not names):
+            parser.error("use --plugins list, plan NAME..., or install NAME...")
+        if args.yes and action != "install":
+            parser.error("--yes requires --plugins install")
+        try:
+            entries = list(load_plugins().values()) if action == "list" else plugin_rows(names)
+            plugin_plan(entries)
+            if action == "install":
+                install_plugins(entries, args.yes)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print("error: " + json.dumps(str(exc)))
+            return 1
+        return 0
+    if args.yes:
+        parser.error("--yes requires --plugins install")
     if args.reviewed_installers and not args.install:
         parser.error("--reviewed-installers requires --install")
     data = report(args.install, args.reviewed_installers)

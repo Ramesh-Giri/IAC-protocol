@@ -1,3 +1,4 @@
+<!-- Guides team mail onboarding, descriptor validation and local federation setup. -->
 # Team setup: start solo, then share a channel through your fork
 
 This is an **agent-led setup procedure**, not a clone hook or unattended
@@ -137,6 +138,9 @@ approved invitation process, arrange roster-owner-approved registration,
 then share the IAC fork URL and the setup prompt below.
 
 ## 3. A teammate clones the configured fork
+
+The optional `agentmail/bin/iac-join` command can plan this first-run setup; pass `--yes` only after reviewing the plan.
+Use `--team-mail URL` to choose a channel explicitly, and repeat `--overlay URL` for your organisation's private IAC layer, if it has one.
 
 For example: “Clone and set up IAC from MY_FORK_URL. Follow its README and
 use its team connection if I confirm joining. Ask which projects I need.”
