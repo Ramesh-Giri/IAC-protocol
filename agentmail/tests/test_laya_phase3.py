@@ -72,6 +72,49 @@ class Phase3ScoringTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "share a family"):
                 phase3.load_data(base)
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "study fitting needs the existing Laya environment")
+    def test_real_only_fit_select_roundtrip_ignores_unlisted_files(self):
+        # Numerical fixture only; these examples never enter the real experiment.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "data").mkdir()
+            out = base / "build"
+            out.mkdir()
+            train, validation, features = [], [], []
+            for split, count in (("train", 8), ("validation", 4)):
+                records = []
+                for i in range(count):
+                    security = i % 4 < 2
+                    strong = i % 4 == 2
+                    host = i % 2 == 0
+                    row = {"id": split + str(i), "family_id": split + str(i),
+                           "task_text": "Bounded source task " + split + str(i),
+                           "security_critical": "yes" if security else "no", "strength": "strong" if strong else "cheap",
+                           "host_tools_required": "yes" if host else "no", "security_floor_evidence": []}
+                    records.append(row)
+                    features.append({"embedding": [1. if security else -1., 1. if strong else -1., 1. if host else -1.],
+                        "probabilities": {"security": .95 if security else .05, "strong": .95 if strong else .05,
+                                          "host": .95 if host else .05}})
+                (base / "data" / (split + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in records))
+            # No stage is allowed to enumerate unrelated labels or evaluation inputs.
+            (base / "unlisted-labels.jsonl").write_text("THIS MUST NEVER BE OPENED")
+            (out / "features.jsonl").write_text("fixture cache")
+            original_read = Path.read_text
+            def read(path, *args, **kwargs):
+                if path.name == "unlisted-labels.jsonl":
+                    raise AssertionError("unlisted labels were accessed")
+                return original_read(path, *args, **kwargs)
+            with mock.patch.object(Path, "read_text", read):
+                train, validation = phase3.load_data(base)
+                artifacts = phase3.fit(train, validation, features, out)
+                predictions = phase3.predict(features[len(train):], artifacts)
+                cascade = [{"tier": r["tier"]} for r in validation]
+                report = phase3.select(validation, predictions, cascade, out)
+            self.assertTrue(report["validation"]["passes"])
+            self.assertEqual(report["choice"]["host_mode"], "learned")
+            self.assertEqual(len(report["trials"]), 18)
+            self.assertEqual(report["uncertainty"]["seed"], 20261208)
+
     def test_runtime_dispatch_preserves_raw_floor_input(self):
         raw = "Read tokens from Wallet Keys and verify."
         with tempfile.TemporaryDirectory() as tmp:

@@ -77,3 +77,42 @@ The hard model benchmark is separate from classifier training and the real holdo
 The map chooses the lowest measured cost within 0.2 score points of the best per provider/tier, subject to the declared security floor.
 Codex cost remains an uncached-input-plus-output token proxy, not a dollar price.
 Source-only answers do not establish host-tool capability, and one answer per question does not establish reliable minimum model capability.
+
+## Binary phase 3
+
+`PHASE3.md` declares the separate security and complexity judgments, the independent host capability flag, the eighteen-combination maximum and the exact scoring rules before fitting.
+`phase3.py` reads only the real training and validation files for model selection.
+Metadata, outcomes and assigned models are stripped from inference inputs.
+Frozen encoder heads and zero-shot probabilities use the same `laya_binary.py` transforms and decision composition as the advisory runtime.
+The existing deterministic security floor is unchanged.
+
+Use the existing local Laya environment and explicit private paths:
+
+```sh
+python phase3.py --base <private-data>/phase3 --stage features
+python phase3.py --base <private-data>/phase3 --stage fit
+python phase3.py --base <private-data>/phase3 --stage collect
+python phase3.py --base <private-data>/phase3 --stage select
+python phase3.py --base <private-data>/phase3 --stage freeze
+```
+
+The builder sends the frozen choice and all hashes to the independent validator before evaluation.
+Only that validator runs the following, once, using a new output directory:
+
+```sh
+python phase3.py --stage evaluate --input <validator-input.jsonl> --freeze <private-data>/phase3/build/frozen-router.json --output <new-evaluation-dir>
+```
+
+Evaluation verifies source/artifact/data identities and rejects any train/validation family.
+The data owner and validator separately exclude previously evaluated families.
+An existing evaluation destination causes a refusal rather than an overwrite or silent repeat.
+The report shows final-tier floor-on/floor-off metrics, supports and family-bootstrap intervals.
+Nested validation estimates repeat selection on resampled families and evaluate out-of-bag families, conditioning on the fixed real training cohort.
+Binary confidence has no empirical calibration guarantee on this new population.
+No data or result belongs in the public repository.
+
+A version-3 private router config produces advisory evidence in every site mode and never replaces the roster model.
+No command here installs that configuration or changes site settings.
+The launch log retains the sanitized brief hash, binary Laya judgments, any low-confidence strong-cascade judgment and the actual chosen model.
+Its outcome link joins the existing append-only `events.jsonl` closed event by seat and task ID; an unfinished seat remains explicitly pending.
+A missing cascade is recorded as unavailable and cannot qualify a model override.
