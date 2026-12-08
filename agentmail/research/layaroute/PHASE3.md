@@ -64,3 +64,13 @@ Use seed 20261208, omit undefined metrics from interval quantiles, disclose the 
 Complexity balanced accuracy uses non-security GOLD rows and the FINAL tier: any security-critical promotion counts as strong (the expensive side), including a floor promotion of a cheap gold row.
 Security precision and recall use the FINAL tier after binary judgment OR the unchanged floor; floor-on drives the verdict and floor-off is reported separately.
 The holdout host bar scores the frozen route's emitted host flag even if validation selects the learned head; the transparent rule's recall is always reported separately and the frozen mail names the selected host mode explicitly.
+
+## Fixed family weighting amendment before fitting
+
+The lead explicitly directed family weighting after the data-owner handoff disclosed a 244-row training family.
+This is one fixed training rule applied to every existing learned candidate, not another search dimension.
+Each binary class has total loss weight 0.5.
+Within each class, every represented family receives equal weight, shared equally among that family's rows of that class.
+For the complexity head, family counts use only the non-security training subset as before.
+All other candidates, thresholds, selection rules, bars and scoring pins remain as declared.
+The implementation records class masses and the maximum family mass for every fitted decision.

@@ -19,7 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "agentmail/lib"))
-from laya_binary import DECISIONS, QUESTIONS, decide, design, fit_head, host_rule, needs_cascade, predict_head, probabilities
+from laya_binary import DECISIONS, QUESTIONS, decide, design, family_class_weights, fit_head, host_rule, needs_cascade, predict_head, probabilities
 from laya_contract import sanitize_text
 from laya_safety import security_floor_evidence
 
@@ -155,6 +155,7 @@ def fit(train, validation, features, out):
     rule_score = binary_score([r["host_tools_required"] for r in validation], [host_rule(r["task_text"]) for r in validation])
     need_host = rule_score["recall"] is None or rule_score["recall"] < .9
     artifacts = {}
+    weight_diagnostics = {}
     for reg in (.01, .1):
         artifact = {"version": 3, "regularization": reg, "heads": {}}
         for name in DECISIONS:
@@ -163,7 +164,17 @@ def fit(train, validation, features, out):
             indices = [i for i, r in enumerate(train) if name != "strong" or r["tier"] != "security-critical"]
             y = [int(train[i]["host_tools_required"] if name == "host" else train[i]["tier"] == ("security-critical" if name == "security" else "strong")) for i in indices]
             x = design(np.asarray(embeddings)[indices], [train_features[i]["probabilities"][name] for i in indices])
-            artifact["heads"][name] = fit_head(x, y, reg).tolist()
+            families = [train[i]["family"] for i in indices]
+            sample_weights = family_class_weights(y, families)
+            family_mass = Counter()
+            for family, weight in zip(families, sample_weights):
+                family_mass[family] += float(weight)
+            weight_diagnostics[name] = {"rows": len(indices), "families": len(set(families)),
+                "negative_mass": float(sum(w for w, label in zip(sample_weights, y) if not label)),
+                "positive_mass": float(sum(w for w, label in zip(sample_weights, y) if label)),
+                "largest_family_mass": max(family_mass.values())}
+            artifact["weighting"] = "equal class mass; equal family mass within class"
+            artifact["heads"][name] = fit_head(x, y, reg, families=families).tolist()
         filename = f"head-{reg}.json"
         dump(out / filename, artifact)
         artifacts[f"head-{reg}"] = artifact
@@ -171,6 +182,7 @@ def fit(train, validation, features, out):
         "train_families": len({r["family"] for r in train}), "train_tiers": dict(Counter(r["tier"] for r in train)),
         "train_sha256": sha(out.parent / "data/train.jsonl"), "validation_sha256": sha(out.parent / "data/validation.jsonl"),
         "feature_sha256": sha(out / "features.jsonl"), "synthetic_rows": 0,
+        "training_weighting": "equal class mass; equal family mass within class", "training_weight_diagnostics": weight_diagnostics,
         "host_rule_validation": rule_score, "host_head_fitted": True, "host_head_selected_for_full_validation": need_host})
     return artifacts
 

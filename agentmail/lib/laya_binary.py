@@ -74,14 +74,33 @@ def softmax(logits):
     return exp / exp.sum(axis=-1, keepdims=True)
 
 
-def fit_head(x, labels, regularization):
-    """Class-balanced binary softmax, fixed deterministic Adam, real rows only."""
+def family_class_weights(labels, families=None):
+    """Equal class mass, then equal family mass within each class.
+
+    Duplicating an identical family/class example cannot increase its influence.
+    Missing family IDs mean one distinct family per row (the old class balance).
+    """
+    from collections import Counter
     import numpy as np
     y = np.asarray(labels, dtype=int)
     if set(y.tolist()) != {0, 1}:
         raise ValueError("both binary classes are required in training")
-    counts = np.bincount(y, minlength=2)
-    weights = 1 / (2 * counts[y])
+    families = list(range(len(y))) if families is None else list(families)
+    if len(families) != len(y):
+        raise ValueError("family/label length mismatch")
+    cells = Counter(zip(families, y.tolist()))
+    family_counts = Counter(label for family, label in cells)
+    return np.array([1 / (2 * family_counts[label] * cells[(family, label)])
+                     for family, label in zip(families, y.tolist())])
+
+
+def fit_head(x, labels, regularization, families=None):
+    """Class/family-balanced binary softmax with fixed deterministic Adam."""
+    import numpy as np
+    y = np.asarray(labels, dtype=int)
+    if set(y.tolist()) != {0, 1}:
+        raise ValueError("both binary classes are required in training")
+    weights = family_class_weights(y, families)
     params = np.zeros((x.shape[1], 2))
     first, second = np.zeros_like(params), np.zeros_like(params)
     for step in range(1, 601):
