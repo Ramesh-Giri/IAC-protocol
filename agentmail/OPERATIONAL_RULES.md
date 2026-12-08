@@ -423,7 +423,7 @@ For Codex seats, the headroom gate checks the account named by `codex_home` (def
 The gate is a stop to ask, not a licence to spend: when one provider is drained, route to the other or wait for the reset, and say so to the operator.
 Where the operator has multiple accounts on a provider, allocate seats across them according to the site budget policy. Keep any explicitly reserved provider or account for the roles named in local policy.
 
-Laya runs in shadow mode only. It may suggest a task tier and catalogue-verified model IDs, recorded beside the roster's actual model in the existing model-decisions event. It never changes the runtime, model, effort or launch command. `model_guard`, host-tool requirements, provider headroom and the human's model rules decide; a missing service or inference error is logged as unavailable and leaves the roster choice in force. Pinned overseer and council seats bypass Laya.
+Laya defaults to silent shadow evidence. Ignored site policy may select `off`, `shadow`, or `advisory`. Only an available, positive security decision from the validated frozen phase-4 router may print and mail security advice to the task lead. Strength and host predictions are computed and logged only; they do not enter launch decisions or the model guard. Every mode retains the roster runtime, model, effort, permissions and launch gates. The inference process group has a hard 20 second budget; missing artifacts, device/provider failures and timeouts record `laya unavailable` and launch normally. Private brief-hash-only JSONL joins to seat-close outcomes by seat and task ID. See [Laya launch advice](LAYA.md).
 
 ## 47. Worker mail budget
 

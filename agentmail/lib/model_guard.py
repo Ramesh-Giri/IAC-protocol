@@ -1,8 +1,8 @@
 """Filter ranked runtime/model candidates and append privacy-preserving decision logs.
 
 `resolve` applies deterministic text, runtime and catalogue checks without network calls.
-The launcher retains the roster model in shadow mode; an explicitly active,
-qualified Laya suggestion must also survive these model and capability checks.
+The launcher retains the roster model in every mode. Laya's security advice
+never changes launch decisions; strength and host predictions are evidence only.
 Site model restrictions live in ignored local/model-policy.json, never in public defaults.
 Set IAC_MODEL_POLICY to an explicit file, or IAC_ROOT to the workspace containing local/.
 Missing policy warns that no site model restrictions are active; malformed supplied policy is an error.
@@ -46,8 +46,8 @@ def _load_policy(path: Path) -> dict:
     runtime = policy.get("host_tool_runtime", "claude-code")
     if not isinstance(runtime, str) or not runtime.strip():
         raise ValueError("model_guard: host_tool_runtime must be a nonempty runtime ID")
-    if policy.get("laya_mode", "shadow") not in {"off", "shadow", "active"}:
-        raise ValueError("model_guard: laya_mode must be off, shadow, or active")
+    if policy.get("laya_mode", "shadow") not in {"off", "shadow", "advisory"}:
+        raise ValueError("model_guard: laya_mode must be off, shadow, or advisory")
     return policy
 
 

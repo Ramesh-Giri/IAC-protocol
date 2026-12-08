@@ -61,9 +61,10 @@ If the primary fails but the strong selector with the existing rails passes, the
 If both fail, stop without holdout retuning.
 `publish` prepares a private runtime configuration only for a selector that qualifies under that rule.
 It verifies input and source hashes and does not enable active routing.
-The site setting `laya_mode` defaults to `shadow`; only an explicitly authorized site-policy change selects `active`.
-The launcher requires qualification, an available account-specific catalogue and final model-guard approval before changing a model.
-Pinned parent/council roles retain their roster choices.
+These are historical research qualification rules, not authorization for live model selection.
+The launcher now supports only `off`, `shadow` (default), and `advisory`; every mode retains the roster model and runtime.
+Only the validated phase-4 security decision can produce launch advice. Strength and host predictions are logged only.
+See [launch advice and private outcome evidence](../../LAYA.md) for the current integration contract.
 
 Inspect a seat or brief without launching:
 
