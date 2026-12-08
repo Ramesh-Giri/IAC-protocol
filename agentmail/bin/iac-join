@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# Plan or perform a generic first-run IAC workspace setup.
+set -euo pipefail
+
+usage() { printf '%s\n' 'Usage: iac-join --fork URL [--workspace DIR] [--team-mail URL] [--site ID] [--overlay URL]... [--with-claude] [--with-codex] [--yes]'; }
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+show() { printf '  '; printf '%q ' "$@"; printf '\n'; }
+run() { show "$@"; if [ "$act" = 1 ]; then "$@"; fi; }
+act=0 fork='' workspace="$HOME/iac" team='' site='' claude=0 codex=0
+overlays=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --yes) act=1; shift ;;
+    --with-claude) claude=1; shift ;;
+    --with-codex) codex=1; shift ;;
+    --fork|--workspace|--team-mail|--site|--overlay)
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      case "$1" in
+        --fork) fork=$2 ;; --workspace) workspace=$2 ;; --team-mail) team=$2 ;;
+        --site) site=$2 ;; --overlay) overlays+=("$2") ;;
+      esac
+      shift 2 ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+if [ -z "$fork" ] && command -v git >/dev/null 2>&1; then
+  if [ -f "./agentmail/SETUP_PROMPT.md" ]; then
+    fork=$(git remote get-url origin 2>/dev/null || true)
+  fi
+fi
+[ -n "$fork" ] || fail 'Supply --fork https://example.com/YOUR_ORG/YOUR_IAC_FORK.git.'
+[ -n "$workspace" ] || fail 'Workspace cannot be empty.'
+case "$workspace" in /*) ;; *) workspace="$PWD/$workspace" ;; esac
+[ -n "$site" ] || site=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9-' '-' | sed 's/^-*//;s/-*$//;s/\(........................\).*/\1/')
+[ -n "$site" ] || site=site
+case "$site" in *[!a-zA-Z0-9_-]*|'') fail 'Site must contain only letters, digits, underscore or hyphen.' ;; esac
+
+system=$(uname -s)
+case "$system" in
+ Darwin) platform=macOS; arch=$(uname -m); case "$arch" in arm64) brew=/opt/homebrew/bin/brew ;; x86_64) brew=/usr/local/bin/brew ;; *) fail 'Unsupported macOS architecture.' ;; esac ;;
+ Linux) platform=Linux; if grep -qi microsoft /proc/version 2>/dev/null; then platform=WSL; fi ;;
+ MINGW*|MSYS*|CYGWIN*) fail 'use WSL' ;;
+ *) fail "Unsupported platform: $system" ;;
+esac
+printf 'platform: %s\n' "$platform"
+[ "$act" = 1 ] && printf 'mode: apply\n' || printf 'mode: plan\n'
+missing=()
+for tool in git python3 node npm jq tmux curl gh; do
+  if ! command -v "$tool" >/dev/null 2>&1; then missing+=("$tool"); fi
+done
+if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3,9))'; then missing+=(python3); fi
+if [ "${#missing[@]}" -gt 0 ]; then
+  printf 'missing: %s\n' "${missing[*]}"
+  if [ "$system" = Darwin ]; then
+    if [ ! -x "$brew" ]; then
+      printf 'prerequisite: install Homebrew at %s after reviewing its official instructions.\n' "$brew"
+      [ "$act" = 0 ] || fail 'Homebrew is required to install missing prerequisites.'
+    fi
+    packages=(); for item in "${missing[@]}"; do case "$item" in python3) item=python ;; npm) item=node ;; esac; packages+=("$item"); done
+    run "$brew" install "${packages[@]}"
+    PATH="$(dirname "$brew"):$PATH"
+    export PATH
+  elif command -v apt-get >/dev/null 2>&1; then
+    packages=(); for item in "${missing[@]}"; do case "$item" in node) item=nodejs ;; esac; packages+=("$item"); done
+    run sudo apt-get update
+    run sudo apt-get install -y "${packages[@]}"
+  elif command -v dnf >/dev/null 2>&1; then
+    packages=(); for item in "${missing[@]}"; do case "$item" in node) item=nodejs ;; esac; packages+=("$item"); done
+    run sudo dnf install -y "${packages[@]}"
+  elif command -v pacman >/dev/null 2>&1; then
+    packages=(); for item in "${missing[@]}"; do case "$item" in python3) item=python ;; node) item=nodejs ;; esac; packages+=("$item"); done
+    run sudo pacman -S --needed "${packages[@]}"
+  else fail 'Install prerequisites with your system package manager, then rerun.'; fi
+fi
+if [ "$act" = 1 ]; then
+  python3 -c 'import sys; sys.exit(sys.version_info < (3,9))' || fail 'Python 3.9 or newer is required.'
+fi
+# The fork may be a local path, useful for offline setup and testing. Team and
+# overlay URLs are intentionally narrower because they come from shared data.
+validate_url() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' 'validation: deferred until Python 3.9 or newer is available.'
+    return 0
+  fi
+  python3 - "$1" <<'PY'
+import re, sys
+from urllib.parse import urlsplit
+s = sys.argv[1]
+if re.search(r'[^A-Za-z0-9._~:/@-]', s) or re.search(r'(?i)YOUR[_-]|placeholder|token', s):
+    sys.exit(1)
+if re.fullmatch(r'git@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9._~/-]+', s):
+    path = s.split(':', 1)[1]
+else:
+    u = urlsplit(s)
+    if u.scheme not in ('https', 'ssh') or not u.hostname or u.password or u.query or u.fragment:
+        sys.exit(1)
+    if u.scheme == 'https' and u.username or u.scheme == 'ssh' and u.username not in (None, 'git'):
+        sys.exit(1)
+    path = u.path
+if not path.strip('/') or any(p in ('.', '..', '') for p in path.strip('/').split('/')):
+    sys.exit(1)
+PY
+}
+validate_descriptor() {
+  python3 -c 'import json,sys
+try:
+ d=json.load(sys.stdin)
+ if type(d) is not dict or set(d)!={"version","mail_repository"} or type(d["version"]) is not int or d["version"]!=1 or not isinstance(d["mail_repository"],str) or not d["mail_repository"]: raise ValueError()
+ print(d["mail_repository"])
+except (ValueError,TypeError,KeyError): sys.exit(1)'
+}
+if [ "$act" = 0 ] && [ -d "$fork" ]; then
+  printf '%s\n' 'fork: local repository is accepted for offline planning only.'
+else
+  validate_url "$fork" || fail 'Invalid credential-free fork URL.'
+fi
+[ -z "$team" ] || validate_url "$team" || fail 'Invalid credential-free team mail URL.'
+for url in ${overlays[@]+"${overlays[@]}"}; do validate_url "$url" || fail 'Invalid credential-free overlay URL.'; done
+if [ "$act" = 1 ] && ! gh auth status >/dev/null 2>&1; then run gh auth login; fi
+if [ -e "$workspace" ] || [ -L "$workspace" ]; then
+  [[ ! -L "$workspace" && -d "$workspace" ]] || fail 'Workspace exists and is not a directory.'
+  existing=$(git -C "$workspace" rev-parse --show-toplevel 2>/dev/null) || fail 'Workspace exists and is not a Git repository.'
+  [ "$existing" = "$(cd "$workspace" && pwd -P)" ] || fail 'Workspace is not a repository root.'
+  origin=$(git -C "$workspace" remote get-url origin 2>/dev/null) || fail 'Workspace has no origin.'
+  [ "$origin" = "$fork" ] || fail 'Workspace origin does not match --fork.'
+  printf 'reuse: %s\n' "$workspace"
+else
+  run mkdir -p "$(dirname "$workspace")"
+  run git clone -- "$fork" "$workspace"
+fi
+explicit_team=$team
+if [ -z "$team" ]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' 'team: descriptor validation deferred until Python is available.'
+  elif [ -f "$workspace/iac-team.json" ]; then
+    team=$(validate_descriptor < "$workspace/iac-team.json") || fail 'Invalid iac-team.json schema.'
+  elif [ "$act" = 0 ] && [ -d "$fork" ] && command -v git >/dev/null 2>&1 && git -C "$fork" cat-file -e HEAD:iac-team.json 2>/dev/null; then
+    team=$(git -C "$fork" show HEAD:iac-team.json | validate_descriptor) || fail 'Invalid iac-team.json schema.'
+  elif [ "$act" = 0 ] && [ ! -d "$workspace" ]; then
+    printf '%s\n' 'team: descriptor will be checked after cloning; review it before opting in.'
+  fi
+fi
+if [ -n "$team" ]; then
+  validate_url "$team" || fail 'Invalid credential-free team mail URL.'
+  if [ "$act" = 1 ] && [ -z "$explicit_team" ]; then
+    printf 'team: discovered %s; rerun with --team-mail to confirm joining.\n' "$team"
+    team=
+  fi
+fi
+if [ -n "$team" ]; then
+  dest="$workspace/.team-mail"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    [[ ! -L "$dest" && -d "$dest" ]] || fail 'Team destination is not a directory.'
+    root=$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null) || fail 'Team destination is not a repository.'
+    [ "$root" = "$(cd "$dest" && pwd -P)" ] || fail 'Team destination is not a repository root.'
+    [ "$(git -C "$dest" remote get-url origin)" = "$team" ] || fail 'Team origin mismatch.'
+    printf 'reuse: %s\n' "$dest"
+  else run git clone -- "$team" "$dest"; fi
+  if [ -e "$dest/local.json" ] || [ -L "$dest/local.json" ]; then
+    printf 'preserve: %s/local.json (verify site manually)\n' "$dest"
+  else
+    printf '  write ignored %s/local.json with site %s\n' "$dest" "$site"
+    if [ "$act" = 1 ]; then
+      git -C "$dest" check-ignore -q local.json || fail 'Team local.json is not ignored; refusing to write.'
+      python3 - "$dest/local.json" "$site" <<'PY'
+import json, os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, 'w') as f:
+    json.dump({'site': sys.argv[2]}, f); f.write('\n')
+PY
+    fi
+  fi
+  printf '%s\n' 'registration: ask the roster owner to register your site and main seat.'
+fi
+for url in ${overlays[@]+"${overlays[@]}"}; do
+  validate_url "$url" || fail 'Invalid credential-free overlay URL.'
+  name=${url##*/}; name=${name%.git}; case "$name" in ''|.|..|.team-mail|agentmail) fail 'Invalid overlay destination.' ;; esac
+  dest="$workspace/$name"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    [[ ! -L "$dest" && -d "$dest" ]] || fail 'Overlay destination is not a directory.'
+    root=$(git -C "$dest" rev-parse --show-toplevel 2>/dev/null) || fail 'Overlay destination is not a repository.'
+    [[ "$root" = "$(cd "$dest" && pwd -P)" && "$(git -C "$dest" remote get-url origin)" = "$url" ]] || fail 'Overlay repository or origin mismatch.'
+    printf 'reuse: %s\n' "$dest"
+  else run git clone -- "$url" "$dest"; fi
+done
+if [ "$act" = 0 ]; then printf '%s\n' '  if gh is not signed in: gh auth login (interactive)'; fi
+if [ "$claude" = 1 ] && ! command -v claude >/dev/null 2>&1; then run npm install -g @anthropic-ai/claude-code; fi
+if [ "$codex" = 1 ] && ! command -v codex >/dev/null 2>&1; then run npm install -g @openai/codex; fi
+bootstrap="$workspace/agentmail/bin/agentmail-bootstrap"
+if [ "$act" = 1 ]; then
+  [ -x "$bootstrap" ] || fail 'Bootstrap is missing from the cloned workspace.'
+  printf '  IAC_BOOTSTRAP_ENABLED=1 '; show "$bootstrap" --install
+  IAC_BOOTSTRAP_ENABLED=1 "$bootstrap" --install || fail 'Bootstrap incomplete; review its prerequisites and installer instructions, then rerun.'
+else
+  printf '  IAC_BOOTSTRAP_ENABLED=1 '; show "$bootstrap"
+  [ ! -x "$bootstrap" ] || IAC_BOOTSTRAP_ENABLED=1 "$bootstrap"
+fi
+printf "%s\n" "next: start your agent in the workspace and say 'Follow agentmail/SETUP_PROMPT.md'."

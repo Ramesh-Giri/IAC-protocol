@@ -113,6 +113,8 @@ Event append and roster replacement are separate durable writes, so a crash betw
 `mail-send --task-id TASK` adds an optional header; task/done/review messages infer it from the worker's single roster task ID when available.
 Use each helper's `--help` for accepted enums and flags.
 
+For a first-run workspace, use `bin/iac-join --fork URL` to review a plan, then add `--yes` to act.
+
 ## Quickstart
 
 ```bash
