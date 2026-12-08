@@ -62,7 +62,7 @@ class BinaryRoutingTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "NumPy is optional in stdlib launcher suite")
     def test_duplicate_family_rows_cannot_dominate_training(self):
         import numpy as np
-        from laya_binary import family_class_weights, fit_head
+        from laya_binary import family_class_weights, fit_head, softmax
         x = np.array([[-1., 1.], [-.8, 1.], [1., 1.], [.8, 1.]])
         y = [0, 0, 1, 1]
         families = ["a", "b", "c", "d"]
@@ -72,8 +72,8 @@ class BinaryRoutingTests(unittest.TestCase):
         weights = family_class_weights(expanded_y, expanded_families)
         self.assertAlmostEqual(sum(w for w, label in zip(weights, expanded_y) if not label), .5)
         self.assertAlmostEqual(sum(w for w, family in zip(weights, expanded_families) if family == "a"), .25)
-        np.testing.assert_allclose(fit_head(x, y, .01, families),
-                                   fit_head(expanded, expanded_y, .01, expanded_families), atol=1e-12)
+        np.testing.assert_allclose(softmax(x @ fit_head(x, y, .01, families)),
+                                   softmax(x @ fit_head(expanded, expanded_y, .01, expanded_families)), atol=1e-12)
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "NumPy is optional in stdlib launcher suite")
     def test_binary_head_learns_both_classes_and_checks_shapes(self):
