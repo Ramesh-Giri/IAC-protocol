@@ -211,3 +211,33 @@ suited to LLM agents, and the orchestration layer on top.
 ## License
 
 MIT.
+
+### Optional web UI plugins
+
+The optional catalog is independent of the general bootstrap opt-in and is never
+installed automatically. These add-ons focus on web UI: `hallmark` designs web
+pages, `unslop` refines web interfaces, `hairline` adds interactive line
+illustration skills, and `21st` provides a hosted React/Tailwind component MCP.
+The 21st service requires an account and OAuth sign-in; requests leave the
+machine and the hosted server and its tool descriptions can change.
+
+```sh
+agentmail-bootstrap --plugins list
+agentmail-bootstrap --plugins plan hallmark unslop hairline 21st
+agentmail-bootstrap --plugins install unslop hairline
+agentmail-bootstrap --plugins install 21st --yes
+```
+
+Plans are read-only. Skill installation fetches the pinned upstream commit and
+copies only named skills to `~/.agents/skills`, preserving license and attribution.
+Existing names in either `~/.agents/skills` or `~/.claude/skills` are skipped;
+configure your runtime to discover the installed directory if needed. Review the
+catalog notes first: optional upstream scripts may launch Chrome, install
+packages, or use paid services. Do not run hallmark's install hook. The MCP
+registration uses the bare hosted endpoint; sign in through `/mcp` after adding it.
+No API key is passed or stored by this installer.
+
+The plan prints undo commands for newly installed skills and the MCP registration.
+Remove only directories you installed with this command; for 21st also revoke
+access through the service. Hairline's optional look script can create
+`~/Library/Caches/hairline-look`, which can be removed separately.
