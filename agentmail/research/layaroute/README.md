@@ -91,7 +91,9 @@ Use the existing local Laya environment and explicit private paths:
 ```sh
 python phase3.py --base <private-data>/phase3 --stage features
 python phase3.py --base <private-data>/phase3 --stage fit
-python phase3.py --base <private-data>/phase3 --stage collect
+python phase3.py --base <private-data>/phase3 --stage cascade-packets
+# The authorized host executor runs this blind-input command where needed:
+python phase3.py --stage collect --input <private-data>/phase3/build/cascade-inputs.jsonl --output <private-data>/phase3/build
 python phase3.py --base <private-data>/phase3 --stage select
 python phase3.py --base <private-data>/phase3 --stage freeze
 ```
@@ -114,5 +116,7 @@ No data or result belongs in the public repository.
 A version-3 private router config produces advisory evidence in every site mode and never replaces the roster model.
 No command here installs that configuration or changes site settings.
 The launch log retains the sanitized brief hash, binary Laya judgments, any low-confidence strong-cascade judgment and the actual chosen model.
+The offline cascade collector bounds concurrent one-brief inference calls and appends successful records from one writer.
+Failures preserve successes for a missing-only retry; gold labels and metadata are never passed to inference.
 Its outcome link joins the existing append-only `events.jsonl` closed event by seat and task ID; an unfinished seat remains explicitly pending.
 A missing cascade is recorded as unavailable and cannot qualify a model override.

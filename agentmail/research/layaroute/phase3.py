@@ -24,7 +24,7 @@ from laya_contract import sanitize_text
 from laya_safety import security_floor_evidence
 
 SEED = 20261208
-SOURCE_FILES = ("agentmail/research/layaroute/PHASE3.md", "agentmail/research/layaroute/phase3.py",
+SOURCE_FILES = ("agentmail/research/layaroute/PHASE3.md", "agentmail/research/layaroute/TIERS.md", "agentmail/research/layaroute/phase3.py",
                 "agentmail/lib/laya_binary.py", "agentmail/lib/laya_phase3.py", "agentmail/lib/laya_safety.py",
                 "agentmail/lib/laya_cascade.py", "agentmail/lib/laya_contract.py", "agentmail/lib/laya_route.py",
                 "agentmail/bin/agentmail-launch")
@@ -196,14 +196,56 @@ def predict(features, artifacts):
     return result
 
 
+def collect_requests(request_rows, out):
+    """Bounded tool-free inference; only the caller thread appends cache records."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from laya_cascade import MODEL, EFFORT, cache_key, infer, packet, contract_text
+    for row in request_rows:
+        text = row["task_text"]
+        expected = {"cache_key": cache_key(text), "model": MODEL, "effort": EFFORT,
+                    "prompt_sha256": hashlib.sha256(json.dumps(packet(text), sort_keys=True).encode()).hexdigest(),
+                    "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()}
+        if any(key in row and row[key] != value for key, value in expected.items()):
+            raise ValueError("blind cascade packet identity mismatch")
+    path = out / "cascade.jsonl"
+    cached = {r["cache_key"] for r in jsonl(path)} if path.exists() else set()
+    pending = {cache_key(row["task_text"]): row["task_text"] for row in request_rows
+               if cache_key(row["task_text"]) not in cached}
+    errors = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(infer, text, timeout=120): key for key, text in pending.items()}
+        for i, future in enumerate(as_completed(futures)):
+            try:
+                result = future.result()
+                if result["cache_key"] != futures[future]:
+                    raise ValueError("cascade result cache identity mismatch")
+                with path.open("a") as stream:
+                    stream.write(json.dumps(result, sort_keys=True) + "\n")
+            except Exception:
+                errors += 1
+            print(f"cascade: {i + 1}/{len(futures)}; failed={errors}", file=sys.stderr, flush=True)
+    if errors:
+        raise RuntimeError("cascade calls failed; successful records retained, rerun this stage to fill missing entries")
+
+
+def cascade_packets(input_rows, predictions, out):
+    """Export text and inference identities only, for the authorized host executor."""
+    from laya_cascade import MODEL, EFFORT, cache_key, packet, contract_text
+    needed = [row for i, row in enumerate(input_rows)
+              if any(needs_cascade(predictions[name][i], .9, False) for name in PREDICTORS)]
+    blind = [{"task_text": row["task_text"], "cache_key": cache_key(row["task_text"]), "model": MODEL, "effort": EFFORT,
+              "prompt_sha256": hashlib.sha256(json.dumps(packet(row["task_text"]), sort_keys=True).encode()).hexdigest(),
+              "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()} for row in needed]
+    path = out / "cascade-inputs.jsonl"
+    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in blind))
+    return {"briefs": len(blind), "input_sha256": sha(path)}
+
+
 def collect(input_rows, predictions, out):
     """The named tool-free classifier is measurement, never a helper/code worker."""
-    from laya_cascade import cached_infer
-    for i, row in enumerate(input_rows):
-        if not any(needs_cascade(predictions[name][i], .9, False) for name in PREDICTORS):
-            continue
-        cached_infer(row["task_text"], out / "cascade.jsonl", timeout=120)
-        print(f"cascade: {i + 1}/{len(input_rows)}", file=sys.stderr, flush=True)
+    needed = [row for i, row in enumerate(input_rows)
+              if any(needs_cascade(predictions[name][i], .9, False) for name in PREDICTORS)]
+    collect_requests(needed, out)
 
 
 def cascades(input_rows, path):
@@ -387,9 +429,7 @@ def evaluate(input_path, freeze_path, destination, threads):
     prediction = predict(features, artifacts)
     candidate = config["choice"]
     needed = [i for i, r in enumerate(input_rows) if needs_cascade(prediction[candidate["predictor"]][i], candidate["threshold"], False)]
-    from laya_cascade import cached_infer
-    for i in needed:
-        cached_infer(input_rows[i]["task_text"], destination / "cascade.jsonl", timeout=120)
+    collect_requests([input_rows[i] for i in needed], destination)
     cascade = cascades(input_rows, destination / "cascade.jsonl")
     on = decisions(input_rows, prediction[candidate["predictor"]], candidate, cascade, prediction["head-0.1"])
     off = decisions(input_rows, prediction[candidate["predictor"]], candidate, cascade, prediction["head-0.1"], False)
@@ -424,17 +464,24 @@ def main():
               "help": "Run phase3.py --help; train/validation stages require --stage and --base."})
         return 0
     parser = Parser(description=__doc__, epilog="Examples: phase3.py --base <private>/phase3 --stage fit; phase3.py --stage evaluate --input <input> --freeze <freeze> --output <new-dir>")
-    parser.add_argument("--stage", choices=("features", "fit", "collect", "select", "freeze", "evaluate"), required=True)
+    parser.add_argument("--stage", choices=("features", "fit", "cascade-packets", "collect", "select", "freeze", "evaluate"), required=True)
     parser.add_argument("--base", type=Path, help="private phase3 directory containing data/train.jsonl and data/validation.jsonl")
     parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--input", type=Path, help="validator evaluation input only")
+    parser.add_argument("--input", type=Path, help="blind cascade input for collect, or validator evaluation input")
     parser.add_argument("--freeze", type=Path, help="frozen-router.json for validator evaluation only")
-    parser.add_argument("--output", type=Path, help="new validator output directory only")
+    parser.add_argument("--output", type=Path, help="existing cache directory for blind collect, or new validator evaluation directory")
     args = parser.parse_args()
     try:
         if args.threads < 1 or args.threads > 4:
             raise ValueError("--threads must be between 1 and 4")
-        if args.stage == "evaluate":
+        if args.stage == "collect" and (args.input is not None or args.output is not None):
+            if not all((args.input, args.output)) or args.base is not None:
+                parser.error("blind collect requires --input and --output, with no --base")
+            if not args.output.is_dir():
+                raise ValueError("blind collect output/cache directory must already exist")
+            collect_requests(jsonl(args.input), args.output)
+            result = {"stage": "collect", "status": "complete", "cache_sha256": sha(args.output / "cascade.jsonl") if (args.output / "cascade.jsonl").exists() else None}
+        elif args.stage == "evaluate":
             if not all((args.input, args.freeze, args.output)):
                 parser.error("evaluate requires --input, --freeze and --output")
             result = evaluate(args.input, args.freeze, args.output, args.threads)
@@ -456,7 +503,9 @@ def main():
                     else:
                         artifacts = {p: json.loads((out / f"{p}.json").read_text()) for p in PREDICTORS if p != "zero-shot"}
                         prediction = predict(features[len(train):], artifacts)
-                        if args.stage == "collect":
+                        if args.stage == "cascade-packets":
+                            cascade_packets(validation, prediction, out)
+                        elif args.stage == "collect":
                             collect(validation, prediction, out)
                         else:
                             select(validation, prediction, cascades(validation, out / "cascade.jsonl"), out)

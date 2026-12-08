@@ -115,6 +115,49 @@ class Phase3ScoringTests(unittest.TestCase):
             self.assertEqual(len(report["trials"]), 18)
             self.assertEqual(report["uncertainty"]["seed"], 20261208)
 
+    def test_cascade_collection_uses_only_uncertain_briefs_and_resumes_failures(self):
+        from laya_cascade import cache_key, packet
+        rows = [{"task_text": text, "tier": "private-gold-not-in-prompt"}
+                for text in ("First uncertain source task", "Second uncertain source task", "Confident task")]
+        predictions = {name: [{"security": .51, "strong": .99}, {"security": .99, "strong": .51},
+                             {"security": .99, "strong": .99}] for name in phase3.PREDICTORS}
+        attempts = []
+        failed_once = set()
+        def infer(text, timeout):
+            attempts.append(text)
+            if text == rows[0]["task_text"] and text not in failed_once:
+                failed_once.add(text)
+                raise RuntimeError("temporary measurement failure")
+            return {"key": packet(text)["brief"]["key"], "tier": "routine", "host_tools_required": False,
+                    "confidence": .8, "cache_key": cache_key(text)}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("laya_cascade.infer", side_effect=infer):
+            out = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, "successful records retained"):
+                phase3.collect(rows, predictions, out)
+            phase3.collect(rows, predictions, out)
+            phase3.collect(rows, predictions, out)
+            cache = phase3.jsonl(out / "cascade.jsonl")
+            self.assertEqual(len(cache), 2)
+            self.assertEqual(attempts.count(rows[0]["task_text"]), 2)
+            self.assertEqual(attempts.count(rows[1]["task_text"]), 1)
+            self.assertNotIn(rows[2]["task_text"], attempts)
+            self.assertTrue(all("private-gold" not in text for text in attempts))
+
+    def test_blind_cascade_export_drops_all_gold_and_metadata(self):
+        row = {"task_text": "Bounded uncertain task", "tier": "private-gold", "family": "private-family",
+               "metadata": {"model": "assigned-model"}, "outcome": "success"}
+        predictions = {name: [{"security": .51, "strong": .51}] for name in phase3.PREDICTORS}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            phase3.cascade_packets([row], predictions, out)
+            exported = phase3.jsonl(out / "cascade-inputs.jsonl")[0]
+            self.assertEqual(set(exported), {"task_text", "cache_key", "model", "effort", "prompt_sha256", "contract_sha256"})
+            self.assertEqual(exported["task_text"], row["task_text"])
+            exported["cache_key"] = "stale"
+            with mock.patch("laya_cascade.infer") as infer, self.assertRaisesRegex(ValueError, "packet identity"):
+                phase3.collect_requests([exported], out)
+            infer.assert_not_called()
+
     def test_runtime_dispatch_preserves_raw_floor_input(self):
         raw = "Read tokens from Wallet Keys and verify."
         with tempfile.TemporaryDirectory() as tmp:
