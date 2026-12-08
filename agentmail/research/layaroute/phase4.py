@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -307,6 +309,10 @@ def freeze(output):
     selection = json.loads((output / "selection.json").read_text())
     if selection["request_sha256"] != req["request_sha256"]:
         raise ValueError("selection request mismatch")
+    devices = {json.loads(prediction_file(output, c).read_text())["device"] for c in CANDIDATES}
+    if len(devices) != 1 or not devices <= {"cpu", "mps"}:
+        raise ValueError("all validation predictions must share one supported device")
+    prediction_device = next(iter(devices))
     # Bind all candidates, not just the winner, to the evidence used for selection.
     paths = {"request.json", "selection.json", "validation-decisions.json", "baseline-validation.json", "cascade-inputs.jsonl", "cascade.jsonl"}
     for c in CANDIDATES:
@@ -315,7 +321,7 @@ def freeze(output):
                       str(checkpoint_path(output, c).with_suffix(".json").relative_to(output)),
                       str((trajectory_dir(output, c) / "provenance.json").relative_to(output))))
     config = {"version": 4, "choice": selection["choice"], "validation_passes": selection["validation"]["passes"],
-              "advisory_only": True, "request": req, "artifacts": {name: p3.sha(output / name) for name in sorted(paths)},
+              "advisory_only": True, "prediction_device": prediction_device, "request": req, "artifacts": {name: p3.sha(output / name) for name in sorted(paths)},
               "bars": p3.BARS, "holdout_opened_by_builder": False,
               "model_map": str(Path(req["data_base"]).parent / "model-tiers.json")}
     config["model_map_sha256"] = p3.sha(Path(config["model_map"]))
@@ -326,10 +332,35 @@ def freeze(output):
     return {"status": "frozen", "choice": config["choice"], "freeze_sha256": p3.sha(path), "validation_passes": config["validation_passes"]}
 
 
+def atomic_dump(path, value):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    p3.dump(temporary, value)
+    temporary.replace(path)
+
+
+def check_device(config, device):
+    if config.get("prediction_device") != device:
+        raise ValueError("evaluation device differs from frozen validation-prediction device; use --device " + str(config.get("prediction_device")))
+
+
+@contextmanager
+def evaluation_lock(destination):
+    with (destination / ".evaluation.lock").open("a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("evaluation run is already owned by a live process") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def evaluate(input_path, freeze_path, destination, device):
-    if destination.exists():
-        raise ValueError("evaluation destination exists; refusing repeat/overwrite")
+    if destination.exists() and ((destination / "report.json").exists() or not (destination / "run-start.json").exists()):
+        raise ValueError("evaluation destination is complete or unrecognized; refusing repeat/overwrite")
     config = json.loads(freeze_path.read_text())
+    check_device(config, device)
     output = freeze_path.parent
     checked(output, config["artifacts"])
     req = request(output)
@@ -340,34 +371,86 @@ def evaluate(input_path, freeze_path, destination, device):
     for key in ("family", "task_id", "task_text"):
         if {r[key] for r in train + validation} & {r[key] for r in rows}:
             raise ValueError("evaluation overlaps training/validation: " + key)
-    destination.mkdir(parents=True)
-    # Claim the run before expensive operations; even failed runs cannot repeat silently.
-    p3.dump(destination / "run-start.json", {"input_sha256": p3.sha(input_path), "freeze_sha256": p3.sha(freeze_path)})
-    from phase4_train import predict
-    candidate = config["choice"]
-    values = predict(rows, req, checkpoint_path(output, candidate), candidate["metadata"], device)
-    # Always extract this cohort afresh, never read a previous holdout's predictions/cache.
-    contract = json.loads((Path(req["baseline_dir"]) / "feature-contract.json").read_text())
-    features = p3.extract(rows, destination / "baseline-features", 2, req["base_checkpoint"], contract["identity"])
-    head = json.loads((Path(req["baseline_dir"]) / "head-0.1.json").read_text())
-    bp = p3.predict(features, {"head-0.1": head})
-    wanted = [r for i, r in enumerate(rows) if needed(values[i], False) or p3.needs_cascade(bp["zero-shot"][i], .75, False)]
-    p3.blind_packets(wanted, destination / "cascade-inputs.jsonl")
-    p3.collect_requests(wanted, destination)
+    identity = {"input_sha256": p3.sha(input_path), "freeze_sha256": p3.sha(freeze_path), "device": device}
+    fresh = not destination.exists()
+    if fresh:
+        destination.mkdir(parents=True)
+    with evaluation_lock(destination):
+        started = destination / "run-start.json"
+        if started.exists():
+            if json.loads(started.read_text()) != identity:
+                raise ValueError("resumed evaluation input/freeze/device identity mismatch")
+        elif fresh:
+            atomic_dump(started, identity)
+        else:
+            raise ValueError("evaluation has no matching run-start receipt")
+        if (destination / "report.json").exists():
+            raise ValueError("completed evaluation refuses repeat")
+        if not fresh and not (destination / "inference-ready.json").exists():
+            raise ValueError("unfinished inference cannot repeat; only missing cascade records may resume")
+        return evaluate_run(rows, req, config, output, destination, identity, device)
+
+
+def evaluate_run(rows, req, config, output, destination, identity, device):
+    ids = [r["task_id"] for r in rows]
+    ready_path = destination / "inference-ready.json"
+    learned_path = destination / "learned-probabilities.json"
+    baseline_path = destination / "baseline-predictions.json"
+    if ready_path.exists():
+        ready = json.loads(ready_path.read_text())
+        if ready["identity"] != identity or ready["task_ids"] != ids:
+            raise ValueError("resumed inference identity mismatch")
+        checked(destination, ready["artifacts"])
+        values = json.loads(learned_path.read_text())["probabilities"]
+        bp = json.loads(baseline_path.read_text())
+    else:
+        if (destination / "cascade.jsonl").exists():
+            raise ValueError("cascade exists without immutable inference receipt")
+        if learned_path.exists():
+            learned = json.loads(learned_path.read_text())
+            if learned["identity"] != identity or learned["task_ids"] != ids:
+                raise ValueError("resumed learned probability identity mismatch")
+            values = learned["probabilities"]
+        else:
+            from phase4_train import predict
+            candidate = config["choice"]
+            values = predict(rows, req, checkpoint_path(output, candidate), candidate["metadata"], device)
+            atomic_dump(learned_path, {"identity": identity, "task_ids": ids, "probabilities": values})
+        if len(values) != len(rows):
+            raise ValueError("saved learned prediction count mismatch")
+        for probabilities in values:
+            needed(probabilities)
+        # Collection cannot start until all inference artifacts are complete and
+        # hash-bound. Only this completed inference may survive a cascade retry.
+        contract = json.loads((Path(req["baseline_dir"]) / "feature-contract.json").read_text())
+        features = p3.extract(rows, destination / "baseline-features", 2, req["base_checkpoint"], contract["identity"])
+        head = json.loads((Path(req["baseline_dir"]) / "head-0.1.json").read_text())
+        bp = p3.predict(features, {"head-0.1": head})
+        atomic_dump(baseline_path, bp)
+        wanted = [r for i, r in enumerate(rows) if needed(values[i], False) or p3.needs_cascade(bp["zero-shot"][i], .75, False)]
+        p3.blind_packets(wanted, destination / "cascade-inputs.jsonl")
+        names = ("learned-probabilities.json", "baseline-predictions.json", "baseline-features/features.jsonl",
+                 "baseline-features/feature-contract.json", "cascade-inputs.jsonl")
+        atomic_dump(ready_path, {"identity": identity, "task_ids": ids, "artifacts": {name: p3.sha(destination / name) for name in names}})
+    # Validate successes before a missing-only retry. No old holdout cache is used.
+    cascade = verified_cascades(rows, destination / "cascade.jsonl")
+    packets = p3.jsonl(destination / "cascade-inputs.jsonl")
+    p3.collect_requests(packets, destination)
     cascade = verified_cascades(rows, destination / "cascade.jsonl")
     on, off = outputs_for(rows, values, cascade), outputs_for(rows, values, cascade, False)
     bc = {"predictor": "zero-shot", "host_mode": "learned", "threshold": .75}
     baseline_on = p3.decisions(rows, bp["zero-shot"], bc, cascade, bp["head-0.1"])
     baseline_off = p3.decisions(rows, bp["zero-shot"], bc, cascade, bp["head-0.1"], False)
-    report = {"input_sha256": p3.sha(input_path), "freeze_sha256": p3.sha(freeze_path), "choice": candidate,
+    report = {**identity, "choice": config["choice"],
               "floor_on": p3.score(rows, on), "floor_off": p3.score(rows, off), "raw": p3.score(rows, outputs_for(rows, values, cascade, False, True)),
               "baseline": {"floor_on": p3.score(rows, baseline_on), "floor_off": p3.score(rows, baseline_off)},
-              "uncertainty": intervals(rows, [on], 0, nested=0), "task_ids": [r["task_id"] for r in rows],
+              "uncertainty": intervals(rows, [on], 0, nested=0), "task_ids": ids,
               "decisions": on, "decisions_floor_off": off, "baseline_decisions": baseline_on, "probabilities": values,
-              "fresh_cascade_calls": len(wanted)}
+              "fresh_cascade_briefs": len(packets)}
     checked(output, config["artifacts"])
+    checked(destination, json.loads(ready_path.read_text())["artifacts"])
     request(output)
-    p3.dump(destination / "report.json", report)
+    atomic_dump(destination / "report.json", report)
     return {"status": "evaluated", "rows": len(rows), "passes": report["floor_on"]["passes"], "report_sha256": p3.sha(destination / "report.json")}
 
 
@@ -400,7 +483,7 @@ def main():
         if name == "evaluate":
             sub.add_argument("--input", type=Path, required=True, help="validator-owned cohort")
             sub.add_argument("--freeze", type=Path, required=True)
-            sub.add_argument("--destination", type=Path, required=True, help="must not exist")
+            sub.add_argument("--destination", type=Path, required=True, help="new destination, or matching unfinished run for missing-only cascade resume")
     args = parser.parse_args()
     if args.stage is None:
         p3.emit({"bin": str(Path(__file__)).replace(str(Path.home()), "~", 1), "description": "Registered phase4 full-encoder study",
@@ -423,6 +506,7 @@ def main():
         elif args.stage == "collect":
             request(args.output)
             p3.collect_requests(p3.jsonl(args.output / "cascade-inputs.jsonl"), args.output)
+            (args.output / "cascade.jsonl").touch(exist_ok=True)
             request(args.output)
             result = {"status": "cascade_complete"}
         elif args.stage == "select":

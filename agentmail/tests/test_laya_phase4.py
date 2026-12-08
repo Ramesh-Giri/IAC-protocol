@@ -173,7 +173,7 @@ class Phase4ContractTests(unittest.TestCase):
                                       "host": .99 if r["host_tools_required"] else .01} for r in val]
                     phase4.p3.dump(phase4.prediction_file(output, candidate), {"candidate": candidate,
                         "request_sha256": req["request_sha256"], "checkpoint_sha256": phase4.p3.sha(cp),
-                        "task_ids": [r["task_id"] for r in val], "probabilities": probabilities})
+                        "task_ids": [r["task_id"] for r in val], "probabilities": probabilities, "device": "cpu"})
                 phase4.cascade_packets(output)
                 (output / "cascade.jsonl").write_text("")
                 selected = phase4.select(output)
@@ -184,6 +184,63 @@ class Phase4ContractTests(unittest.TestCase):
                 self.assertEqual(len([p for p in frozen["artifacts"] if p.endswith(".pt")]), 8)
                 with self.assertRaisesRegex(ValueError, "freeze already exists"):
                     phase4.freeze(output)
+                self.assertEqual(frozen["prediction_device"], "cpu")
+                with self.assertRaisesRegex(ValueError, "device differs"):
+                    phase4.evaluate(home / "unread", output / "frozen-router.json", home / "device-mismatch", "mps")
+                # A cascade failure resumes the same fixed inference, only missing keys.
+                evaluation_input = home / "evaluation.jsonl"
+                raw = [{"id": "eval" + str(i), "family_id": "eval" + str(i), "task_text": "New evaluation fixture " + str(i),
+                        "security_critical": "yes" if i < 2 else "no", "strength": "strong" if i == 2 else "cheap",
+                        "host_tools_required": "yes" if i % 2 == 0 else "no"} for i in range(4)]
+                evaluation_input.write_text("".join(json.dumps(r) + "\n" for r in raw))
+                eval_rows = phase4.read_rows(evaluation_input)
+                eval_probabilities = [{"security": .99 if i < 2 else .01, "strong": .99 if i == 2 else .01, "host": .5} for i in range(4)]
+                baseline_prediction = {"zero-shot": [{"security": .99, "strong": .99, "host": .99} for _ in raw],
+                                       "head-0.1": [{"host": .99} for _ in raw]}
+                def features(rows, dest, *args):
+                    dest.mkdir()
+                    (dest / "features.jsonl").write_text("fixed features")
+                    (dest / "feature-contract.json").write_text("fixed contract")
+                    return []
+                from laya_cascade import cache_key, packet, contract_text, MODEL, EFFORT
+                attempts = []
+                def infer(text, timeout):
+                    attempts.append(text)
+                    if text == raw[0]["task_text"] and attempts.count(text) == 1:
+                        raise RuntimeError("transient fixture inference failure")
+                    return {"key": packet(text)["brief"]["key"], "tier": "routine", "host_tools_required": False, "confidence": .9,
+                            "cache_key": cache_key(text), "model": MODEL, "effort": EFFORT,
+                            "prompt_sha256": hashlib.sha256(json.dumps(packet(text), sort_keys=True).encode()).hexdigest(),
+                            "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()}
+                dest = home / "evaluation"
+                with mock.patch.object(phase4_train, "predict", return_value=eval_probabilities) as predict, \
+                     mock.patch.object(phase4.p3, "extract", side_effect=features) as extract, \
+                     mock.patch.object(phase4.p3, "predict", return_value=baseline_prediction), \
+                     mock.patch("laya_cascade.infer", side_effect=infer):
+                    with self.assertRaisesRegex(RuntimeError, "successful records retained"):
+                        phase4.evaluate(evaluation_input, output / "frozen-router.json", dest, "cpu")
+                    ready_hash = phase4.p3.sha(dest / "inference-ready.json")
+                    learned_hash = phase4.p3.sha(dest / "learned-probabilities.json")
+                    original_input = evaluation_input.read_bytes()
+                    evaluation_input.write_bytes(original_input + b"\n")
+                    with self.assertRaisesRegex(ValueError, "identity mismatch"):
+                        phase4.evaluate(evaluation_input, output / "frozen-router.json", dest, "cpu")
+                    evaluation_input.write_bytes(original_input)
+                    original_predictions = (dest / "learned-probabilities.json").read_bytes()
+                    (dest / "learned-probabilities.json").write_bytes(original_predictions + b"\n")
+                    with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                        phase4.evaluate(evaluation_input, output / "frozen-router.json", dest, "cpu")
+                    (dest / "learned-probabilities.json").write_bytes(original_predictions)
+                    resumed = phase4.evaluate(evaluation_input, output / "frozen-router.json", dest, "cpu")
+                    self.assertEqual(resumed["status"], "evaluated")
+                    self.assertEqual(predict.call_count, 1)
+                    self.assertEqual(extract.call_count, 1)
+                    self.assertEqual(phase4.p3.sha(dest / "inference-ready.json"), ready_hash)
+                    self.assertEqual(phase4.p3.sha(dest / "learned-probabilities.json"), learned_hash)
+                    self.assertEqual(attempts.count(raw[0]["task_text"]), 2)
+                    self.assertTrue(all(attempts.count(r["task_text"]) == 1 for r in raw[1:]))
+                    with self.assertRaisesRegex(ValueError, "refusing repeat"):
+                        phase4.evaluate(evaluation_input, output / "frozen-router.json", dest, "cpu")
                 privacy.write_text("changed")
                 with self.assertRaisesRegex(ValueError, "sanitizer terms changed"):
                     phase4.request(output)

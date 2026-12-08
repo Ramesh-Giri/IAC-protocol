@@ -168,7 +168,8 @@ After source and artifacts freeze, only the independent validator runs:
 python phase4.py evaluate --input <validator-cohort> --freeze <phase4-build>/frozen-router.json --destination <new-validator-output> --device mps
 ```
 
-That call verifies the frozen identities, refuses training/validation overlap and any existing destination, and collects fresh holdout cascade answers in the new directory.
+That call verifies frozen identities and the validation-prediction device, rejects training/validation overlap and completed or unrelated output, and collects fresh holdout cascade answers in the new directory.
 It never reads prior holdout reports or caches.
-A failed or interrupted evaluation cannot silently repeat using that destination.
+A failed cascade can resume in that same destination with matching input/freeze hashes, reusing byte-identical saved probabilities/features and filling only missing cascade keys.
+A completed evaluation cannot repeat.
 No command changes the roster or enables advisory routing.

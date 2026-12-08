@@ -75,7 +75,7 @@ Report nested selection (500 family-bootstrap selection samples, select again in
 Report valid replication counts and selection frequencies.
 
 Before holdout, commit source and mail lead and validator the exact selected candidate, source/data/checkpoint/cache/baseline hashes and exact evaluation command.
-Evaluation verifies those identities, refuses a previously existing output directory, rejects overlap with train/validation families and IDs, and only the validator runs it once.
+Evaluation verifies those identities, refuses a completed or unrelated output directory, rejects overlap with train/validation families and IDs, and only the validator runs it once.
 The validator controls prior-seen-family and near-copy exclusions and sensitivity cohorts without weakening bars.
 No result allows holdout tuning or advisory activation by the builder.
 
@@ -87,3 +87,13 @@ V4-2 confirms the host bar scores the emitted post-cascade flag; raw host head a
 V4-3 requires fresh holdout cascade calls inside the validator's new output directory, without reading any phase-3 holdout outputs.
 Only blind validation caches may be reused by full model/prompt/contract identity.
 The validator reports non-sol-labeller sensitivity without changing the bars.
+
+## Pre-fit evaluator audit corrections
+
+P4-A permits resuming only an unfinished evaluation in its original destination, with identical input/freeze/device identity.
+Persist and hash learned probabilities, baseline features and baseline probabilities before cascade collection.
+A resumed cascade fills missing keys only and never re-predicts or replaces a successful answer.
+A completed report cannot be repeated, and no new destination is a retry.
+P4-B freezes the validation-prediction device and refuses a different evaluation device.
+No alternate-device parity exception is implemented in this phase.
+These changes preserve the one fixed cohort and search and are committed before fitting.
