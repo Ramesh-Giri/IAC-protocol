@@ -21,7 +21,10 @@ Discard its original decision module for learned candidates and attach three ind
 Update all encoder parameters and all three heads with AdamW, encoder learning rate as above, head learning rate 0.0003, weight decay 0.01, gradient norm cap 1, seed 20261208, float32, 512 tokens, microbatch 2, accumulation 8, and no scheduler.
 No encoder layers are frozen and no dropout setting is changed.
 Initialize each learning-rate/metadata trajectory independently from the same base and seed.
-Save full float32 encoder/head/optimizer state at each completed epoch.
+Save float32 encoder/head weights for candidate epochs three and five.
+Use two alternating full optimizer/RNG resume slots per trajectory, keeping the last complete epoch safe while writing the next.
+Keep a hash receipt for each completed epoch; older resume-slot hashes are historical once that slot is reused.
+This bounded storage replaces retaining twenty full optimizer snapshots, which exceeds available disk, without changing any fitted candidate.
 Report the actual encoder parameter change and gradient/update evidence.
 Predictions used for selection must come from the saved artifact after reload.
 MPS is executed only by the registered host executor; no sandbox workaround.
