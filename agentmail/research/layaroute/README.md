@@ -134,3 +134,41 @@ The comparison reports maximum probability/embedding deltas and rejects any zero
 MPS unavailability or CPU fallback retains the original CPU path.
 No checkpoint, tokenizer, pooling method, precision conversion, candidate or validation threshold changes.
 The CPU run continues until the complete separate candidate is verified; MPS never appends to the CPU cache.
+
+## Full encoder phase 4
+
+`PHASE4.md` declares eight full-encoder candidates before fitting.
+`laya_multitask.py` shares metadata allowlisting and three-head cascade composition.
+`phase4_train.py` runs only on the authorized host executor, preserving float32 candidate weights and bounded optimizer/RNG resume slots.
+`phase4.py` pins source, original cached checkpoint, privacy terms, phase-3 frozen baseline and train/validation hashes before execution.
+No runtime, assigned model, seat identity, outcome, family ID or gold enters the metadata prefix.
+All private paths below must be supplied explicitly.
+
+```sh
+python phase4.py prepare --base <phase4-data-base> --checkpoint <original-base-checkpoint> --baseline <phase3-build> --privacy-terms <private-terms-file> --output <new-phase4-build>
+python phase4.py train --output <phase4-build> --lr 1e-5 --metadata on --device mps
+python phase4.py train --output <phase4-build> --lr 1e-5 --metadata off --device mps
+python phase4.py train --output <phase4-build> --lr 2e-5 --metadata on --device mps
+python phase4.py train --output <phase4-build> --lr 2e-5 --metadata off --device mps
+python phase4.py predict --output <phase4-build> --device mps
+python phase4.py packets --output <phase4-build>
+python phase4.py collect --output <phase4-build>
+python phase4.py select --output <phase4-build>
+python phase4.py freeze --output <phase4-build>
+```
+
+The builder hands GPU training and tool-free strong-model collection to the registered host executor with the request hash and exact commands.
+The complete grid is required; incomplete trajectories cannot qualify.
+Only epochs three and five are eligible, and predictions are made after reloading those saved artifacts.
+The frozen phase-3 zero-shot router is a comparison row, never an extra selection candidate.
+Selected-result intervals and nested family-selection estimates condition on the trained candidates.
+After source and artifacts freeze, only the independent validator runs:
+
+```sh
+python phase4.py evaluate --input <validator-cohort> --freeze <phase4-build>/frozen-router.json --destination <new-validator-output> --device mps
+```
+
+That call verifies the frozen identities, refuses training/validation overlap and any existing destination, and collects fresh holdout cascade answers in the new directory.
+It never reads prior holdout reports or caches.
+A failed or interrupted evaluation cannot silently repeat using that destination.
+No command changes the roster or enables advisory routing.
