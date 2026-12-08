@@ -158,6 +158,18 @@ class Phase3ScoringTests(unittest.TestCase):
                 phase3.collect_requests([exported], out)
             infer.assert_not_called()
 
+    def test_feature_cache_order_cannot_shuffle_training_labels(self):
+        import hashlib
+        rows = [{"task_text": "First task"}, {"task_text": "Second task"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "feature-contract.json").write_text(json.dumps({"identity": {}}))
+            cached = [{"key": hashlib.sha256(json.dumps({"identity": {}, "text": row["task_text"]}, sort_keys=True).encode()).hexdigest(),
+                       "embedding": [i]} for i, row in enumerate(rows)]
+            (out / "features.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reversed(cached)))
+            values = phase3.cached_features(rows, out)
+            self.assertEqual([r["embedding"] for r in values], [[0], [1]])
+
     def test_runtime_dispatch_preserves_raw_floor_input(self):
         raw = "Read tokens from Wallet Keys and verify."
         with tempfile.TemporaryDirectory() as tmp:

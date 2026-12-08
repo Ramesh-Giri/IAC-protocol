@@ -103,7 +103,7 @@ def feature_identity(model_path):
             "embedding": "mean-pool-512; L2; binary log-p/5; intercept; v1"}
 
 
-def extract(input_rows, output, threads=2, model_path=None, expected=None):
+def extract(input_rows, output, threads=2, model_path=None, expected=None, validation_count=0):
     """Local frozen checkpoint only; append cache is keyed by text and identity."""
     import torch
     from laya import Router
@@ -124,6 +124,7 @@ def extract(input_rows, output, threads=2, model_path=None, expected=None):
     output.mkdir(parents=True, exist_ok=True)
     cache_path = output / "features.jsonl"
     cache = {r["key"]: r for r in jsonl(cache_path)} if cache_path.exists() else {}
+    dump(output / "feature-contract.json", {"identity": identity, "checkpoint": str(model_path)})
     feature_rows = []
     for i, row in enumerate(input_rows):
         key = hashlib.sha256(json.dumps({"identity": identity, "text": row["task_text"]}, sort_keys=True).encode()).hexdigest()
@@ -135,6 +136,11 @@ def extract(input_rows, output, threads=2, model_path=None, expected=None):
                 stream.write(json.dumps(cache[key], sort_keys=True) + "\n")
             print(f"features: {i + 1}/{len(input_rows)}", file=sys.stderr, flush=True)
         feature_rows.append(cache[key])
+        if validation_count and len(feature_rows) == validation_count:
+            needed = [r for r, f in zip(input_rows[:validation_count], feature_rows)
+                      if needs_cascade(f["probabilities"], .9, False)]
+            blind_packets(needed, output / "cascade-inputs-early.jsonl")
+            print(f"validation_features_ready: {validation_count}; early_cascade_briefs: {len(needed)}", file=sys.stderr, flush=True)
     dump(output / "feature-contract.json", {"identity": identity, "checkpoint": str(model_path)})
     return feature_rows
 
@@ -228,17 +234,21 @@ def collect_requests(request_rows, out):
         raise RuntimeError("cascade calls failed; successful records retained, rerun this stage to fill missing entries")
 
 
-def cascade_packets(input_rows, predictions, out):
-    """Export text and inference identities only, for the authorized host executor."""
+def blind_packets(request_rows, path):
+    """Bind blind inputs to the exact named model, contract and prompt identities."""
     from laya_cascade import MODEL, EFFORT, cache_key, packet, contract_text
-    needed = [row for i, row in enumerate(input_rows)
-              if any(needs_cascade(predictions[name][i], .9, False) for name in PREDICTORS)]
     blind = [{"task_text": row["task_text"], "cache_key": cache_key(row["task_text"]), "model": MODEL, "effort": EFFORT,
               "prompt_sha256": hashlib.sha256(json.dumps(packet(row["task_text"]), sort_keys=True).encode()).hexdigest(),
-              "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()} for row in needed]
-    path = out / "cascade-inputs.jsonl"
+              "contract_sha256": hashlib.sha256(contract_text().encode()).hexdigest()} for row in request_rows]
     path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in blind))
     return {"briefs": len(blind), "input_sha256": sha(path)}
+
+
+def cascade_packets(input_rows, predictions, out):
+    """Export the remaining union of low-confidence requests after head fitting."""
+    needed = [row for i, row in enumerate(input_rows)
+              if any(needs_cascade(predictions[name][i], .9, False) for name in PREDICTORS)]
+    return blind_packets(needed, out / "cascade-inputs.jsonl")
 
 
 def collect(input_rows, predictions, out):
@@ -392,7 +402,7 @@ def freeze(base, out):
     if sources["agentmail/lib/laya_safety.py"] != "a9c1f6d3c8ff8ce7c8b38dae0fa100d91f100df01c76377f5f5c5c8cb803ac58":
         raise ValueError("locked security floor changed")
     artifacts = {p.name: sha(p) for p in out.iterdir() if p.name in {
-        "head-0.01.json", "head-0.1.json", "feature-contract.json", "features.jsonl", "cascade.jsonl", "selection.json", "fit-provenance.json"}}
+        "head-0.01.json", "head-0.1.json", "feature-contract.json", "features.jsonl", "cascade.jsonl", "cascade-inputs.jsonl", "cascade-inputs-early.jsonl", "selection.json", "fit-provenance.json"}}
     config = {"version": 3, "advisory_only": True, "choice": selection["choice"], "validation_passes": selection["validation"]["passes"],
               "artifacts_sha256": artifacts, "source_sha256": sources,
               "data_sha256": {name: sha(base / "data" / name) for name in ("train.jsonl", "validation.jsonl")},
@@ -495,7 +505,7 @@ def main():
             else:
                 train, validation = load_data(args.base)
                 if args.stage == "features":
-                    extract(train + validation, out, args.threads)
+                    extract(validation + train, out, args.threads, validation_count=len(validation))
                 else:
                     features = cached_features(train + validation, out)
                     if args.stage == "fit":
