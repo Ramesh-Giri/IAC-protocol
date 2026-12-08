@@ -35,8 +35,8 @@ There is no synthetic data or training on validation labels.
 ## Inputs and cascade
 
 Text uses the existing privacy sanitizer and first-brief contract.
-Metadata-on prepends a compact prefix with only project, seat runtime, repository basenames and file extensions explicitly mentioned in the brief.
-Only allowlisted project/runtime fields are read from metadata; seat names, assigned models, outcomes, family/task IDs, labels, labeller rationales and future evidence are forbidden inputs.
+Metadata-on prepends a compact prefix with only project, repository basenames and file extensions explicitly mentioned in the brief.
+Only the allowlisted project field is read from metadata; seat names, runtime, assigned models, outcomes, family/task IDs, labels, labeller rationales and future evidence are forbidden inputs.
 Repo names and extensions are extracted from sanitized brief text, not filesystem inspection.
 Values are bounded and privacy-sanitized, with absent values represented as unknown.
 The prefix uses at most 320 characters and brief text follows it under the same 512-token truncation.
@@ -75,3 +75,12 @@ Before holdout, commit source and mail lead and validator the exact selected can
 Evaluation verifies those identities, refuses a previously existing output directory, rejects overlap with train/validation families and IDs, and only the validator runs it once.
 The validator controls prior-seen-family and near-copy exclusions and sensitivity cohorts without weakening bars.
 No result allows holdout tuning or advisory activation by the builder.
+
+## Pre-fit audit amendments
+
+The lead accepted V4-1 before fitting: runtime is excluded because it may encode historical routing output.
+The search remains exactly eight candidates.
+V4-2 confirms the host bar scores the emitted post-cascade flag; raw host head and rule remain reported.
+V4-3 requires fresh holdout cascade calls inside the validator's new output directory, without reading any phase-3 holdout outputs.
+Only blind validation caches may be reused by full model/prompt/contract identity.
+The validator reports non-sol-labeller sensitivity without changing the bars.
