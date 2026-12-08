@@ -1,3 +1,4 @@
+<!-- Introduces IAC, onboarding, toolkit capabilities and safety boundaries. -->
 # Inter-Agent Communication
 
 **Give your AI coding agents a shared direction—and a way to talk to each
@@ -220,6 +221,22 @@ submodule, automatic installer or extra mail server is required.
 **IAC 1.1:** safer delivery, bounded bridge retries, seat locks, explicit reply
 IDs, local-site configuration, and Claude/Codex launch support. Existing users:
 read [the upgrade checklist](agentmail/UPGRADE.md) before replacing live helpers.
+
+## Quick start on a new machine
+
+Download `agentmail/bin/iac-join` from your fork's raw file URL and read it before running it.
+For example, replace the placeholders in the following commands with your fork's raw URL and Git URL:
+
+```sh
+curl -fsSL 'YOUR_RAW_IAC_JOIN_URL' -o iac-join
+less iac-join
+bash iac-join --fork 'https://example.com/YOUR_ORG/YOUR_IAC_FORK.git'
+```
+
+The default is a read-only plan; add `--yes` to act after reviewing it.
+Use `--workspace DIR` to choose the destination, `--team-mail URL` for an optional team channel, and repeat `--overlay URL` for your organisation's private IAC layer, if it has one.
+Optional `--with-claude` and `--with-codex` install the corresponding agent CLIs.
+See [team setup](agentmail/TEAM_SETUP.md) for access and registration.
 
 ## Get started: let your agent do the setup
 
