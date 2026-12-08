@@ -36,7 +36,8 @@ WHAT IT GUARANTEES
     Uses stdlib, iac, model_guard and the shadow-only laya-route CLI; fleet
     wrappers consume its launch result, which proves window creation, not task
     readiness. Laya evidence is logged beside the roster model and never changes
-    the launch. --self-check fakes all captures, keys and window creation.
+    the launch in shadow mode. Version-3 binary evidence is advisory-only in
+    every mode and links to the eventual events.jsonl close outcome. --self-check fakes all captures, keys and window creation.
 """
 
 from __future__ import annotations
@@ -176,6 +177,9 @@ def _laya_shadow_suggestion(seat: dict) -> dict:
             "confidence_threshold": payload.get("confidence_threshold"),
             "host_tools_required": bool(payload.get("host_tools_required")),
             "brief_hash": payload.get("brief_hash"),
+            "laya_picks": payload.get("laya_picks"),
+            "gpt_pick": payload.get("gpt_pick"),
+            "advisory_only": bool(payload.get("advisory_only")),
             "override_reason": payload.get("override_reason"),
             "path_taken": payload.get("path_taken"),
             "qualified": bool(payload.get("qualified")),
@@ -191,6 +195,8 @@ def _laya_shadow_suggestion(seat: dict) -> dict:
 
 def _laya_active_choice(seat: dict, suggestion: dict) -> tuple[str | None, str]:
     """Return a guarded model suggestion only when the site explicitly enables active mode."""
+    if suggestion.get("advisory_only"):
+        return seat.get("model"), "phase3-advisory-roster-choice"
     if _mg._POLICY.get("laya_mode", "shadow") != "active":
         return seat.get("model"), "shadow-mode-roster-choice"
     if seat.get("role") in ("parent", "council"):
@@ -281,7 +287,10 @@ def _log_launch_decision(seat: dict, mail_root: str, laya_suggestion: dict | Non
         laya_suggestion = laya_suggestion or _laya_shadow_suggestion(seat)
         laya_suggestion = {**laya_suggestion,
                            "chosen_model": seat.get("_effective_model", seat.get("model")),
-                           "selection_override_reason": override_reason or "shadow-mode-roster-choice"}
+                           "selection_override_reason": override_reason or "shadow-mode-roster-choice",
+                           "outcome_link": {"source": "events.jsonl", "event_type": "closed",
+                                            "seat_id": seat["id"], "task_id": seat.get("task_id"),
+                                            "state": "pending"}}
         report = guard_report(seat, laya_suggestion=laya_suggestion)
         runtime = seat.get("runtime") or "claude-code"
         model = seat.get("_effective_model", seat.get("model"))

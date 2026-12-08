@@ -2,8 +2,8 @@
 
 route_task shares sanitization, trained features and post-inference rails with
 the research pipeline. Low confidence can invoke the tool-free strong classifier
-and append its hash-bound private cache. No coding seat is started or roster
-edited. Explicit site mode and the final model guard control active selection.
+and append its hash-bound private cache. Version-3 configs dispatch to the shared binary advisory path.
+No coding seat is started or roster edited. Explicit site mode and the final model guard control active selection.
 """
 from __future__ import annotations
 
@@ -218,6 +218,7 @@ def _weights_hash(path):
 
 def route_task(text: str) -> dict[str, Any]:
     """Return tier probabilities and suggestions without changing a roster choice."""
+    raw_text = text
     floor_evidence = security_floor_evidence(text)
     text = sanitize_brief(text)
     root = data_directory()
@@ -225,6 +226,9 @@ def route_task(text: str) -> dict[str, Any]:
     model_map = _load_json(root / "model-tiers.json", {}).get("tiers", {})
     runtime_path = root / "router-config.json"
     runtime = json.loads(runtime_path.read_text()) if runtime_path.exists() else None
+    if runtime and runtime.get("version") == 3:
+        from laya_phase3 import route_phase3
+        return route_phase3(raw_text, root, runtime)
     if runtime:
         config = {"confidence_threshold": runtime["confidence_threshold"]}
     confidence_threshold = float(config.get("confidence_threshold", 1.01))

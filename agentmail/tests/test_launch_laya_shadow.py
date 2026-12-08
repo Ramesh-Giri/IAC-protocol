@@ -1,4 +1,8 @@
-"""Verify Laya launch evidence is bounded and cannot become a launch override."""
+"""Verify Laya launch evidence, advisory boundaries and eventual outcome joins.
+
+The real launcher/log writer is exercised with isolated spools and fake inference;
+no seat is launched, provider contacted or live roster edited.
+"""
 import importlib.util
 import json
 import subprocess
@@ -85,6 +89,45 @@ class LayaShadowLaunchTests(unittest.TestCase):
                     mock.patch.object(launch, "_load_catalogues", return_value={"codex-cli": None}):
                 self.assertEqual(launch._laya_active_choice(seat, suggestion)[1], "catalogue-unavailable-or-model-unverified")
 
+
+    def test_phase3_advisory_cannot_override_even_in_active_mode(self):
+        seat = {"model": "gpt-6-luna", "runtime": "codex-cli", "role": "child"}
+        suggestion = {"advisory_only": True, "qualified": True, "tier": "strong"}
+        with mock.patch.dict(launch._mg._POLICY, {"laya_mode": "active"}, clear=True):
+            self.assertEqual(launch._laya_active_choice(seat, suggestion),
+                             ("gpt-6-luna", "phase3-advisory-roster-choice"))
+
+    def test_phase3_logs_picks_and_joins_real_close_outcome(self):
+        import tempfile
+        import fleet_events
+        payload = {"tier": "routine", "source": "laya", "advisory_only": True,
+                   "brief_hash": "b" * 64, "laya_picks": {"security": False, "strong": False},
+                   "gpt_pick": {"tier": "strong", "confidence": .8}}
+        seat = {"id": "seat-x", "task_id": "task-x", "role": "child", "model": "gpt-6-luna"}
+        with mock.patch.object(launch.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(payload), "")), mock.patch.dict(launch._mg._POLICY, {}, clear=True):
+            suggestion = launch._laya_shadow_suggestion(seat)
+        self.assertEqual(suggestion["laya_picks"], payload["laya_picks"])
+        self.assertEqual(suggestion["gpt_pick"], payload["gpt_pick"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "roster.json").write_text(json.dumps({"agents": {"seat-x": seat}}))
+            decision = launch._mg.Decision(candidates=[], candidates_in=[], reasons=[],
+                locked_audit=False, locks_fired=[], brief_hash="b" * 64)
+            with mock.patch.object(launch, "guard_report", return_value={"decision": decision, "error": None}):
+                launch._log_launch_decision(seat, str(root), suggestion)
+            record = json.loads((root / "model-decisions.jsonl").read_text())
+            logged = record["laya_suggestion"]
+            self.assertEqual(logged["chosen_model"], "gpt-6-luna")
+            self.assertEqual(logged["brief_hash"], "b" * 64)
+            link = logged["outcome_link"]
+            self.assertEqual(link["state"], "pending")
+            fleet_events.close_seat(root, "seat-x", "not_integrated", "report delivered", actor="parent")
+            closed = json.loads((root / link["source"]).read_text())
+            self.assertEqual(closed["seat_id"], link["seat_id"])
+            self.assertEqual(closed["task_id"], link["task_id"])
+            self.assertEqual(closed["event_type"], link["event_type"])
+            self.assertEqual(closed["outcome"], "not_integrated")
 
 if __name__ == "__main__":
     unittest.main()
