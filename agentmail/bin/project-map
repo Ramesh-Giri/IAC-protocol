@@ -4,6 +4,8 @@ folder tree with its one-line purpose and the files it links to.
 
 The map shows header documentation, internal links and coverage as agents touch
 files under IAC rule 28, making undocumented boundaries visible to reviewers.
+Python entry points without a filename extension are included by their shebang;
+shebang and encoding lines do not hide the module's purpose docstring.
 Site-specific original context lives in ignored local/.
 
     project-map [--repo DIR] [--out-dir docs/map] [--roots lib functions/src ...]
@@ -29,7 +31,8 @@ PY_IMPORT = re.compile(r"^\s*from\s+(\.+[\w.]*)\s+import")
 def header_doc(lines, ext):
     """First sentence of the leading comment block / docstring, ignoring tooling noise."""
     text, i, n = [], 0, len(lines)
-    while i < n and not lines[i].strip():
+    while i < n and (not lines[i].strip() or lines[i].startswith("#!") or
+                     (i < 2 and re.search(r"coding[:=]\s*[-\w.]+", lines[i]))):
         i += 1
     if ext == ".py" and i < n and lines[i].lstrip().startswith(('"""', "'''")):
         q = lines[i].lstrip()[:3]
@@ -93,9 +96,24 @@ def resolve(src, spec, ext, files, pkg):
     return None
 
 
+def source_extension(repo, path):
+    ext = os.path.splitext(path)[1]
+    if ext in EXTS:
+        return ext
+    if ext:
+        return None
+    try:
+        with Path(repo, path).open("rb") as stream:
+            first = stream.readline(256)
+        return ".py" if re.match(rb"#!.*\bpython[0-9.]*\b", first) else None
+    except OSError:
+        return None
+
+
 def build(repo, roots):
     listed = subprocess.run(["git", "-C", repo, "ls-files", *roots], capture_output=True, text=True, check=True).stdout.splitlines()
-    files = sorted(f for f in listed if f.endswith(EXTS) and not SKIP.search(f))
+    kinds = {f: source_extension(repo, f) for f in listed if not SKIP.search(f)}
+    files = sorted(f for f in kinds if kinds[f])
     fileset = set(files)
     pkg = "app"
     try:
@@ -104,7 +122,7 @@ def build(repo, roots):
         pass
     purpose, links = {}, defaultdict(set)
     for f in files:
-        ext = os.path.splitext(f)[1]
+        ext = kinds[f]
         try:
             lines = Path(repo, f).read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -155,10 +173,10 @@ def render(repo, files, purpose, links, used_by):
     for d in dirs:
         depth = d.count("/")
         summary = folder_readme(repo, d)
-        out.append(f"{'  ' * depth}- **{os.path.basename(d) or d}/**" + (f" — {summary}" if summary else "") + f"  `{d}`")
+        out.append(f"{'  ' * depth}- **{os.path.basename(d) or d}/**" + (f" - {summary}" if summary else "") + f"  `{d}`")
         for f in by_dir[d]:
             p = purpose.get(f)
-            line = f"{'  ' * (depth + 1)}- `{os.path.basename(f)}` — " + (p if p else "_undocumented_")
+            line = f"{'  ' * (depth + 1)}- `{os.path.basename(f)}` - " + (p if p else "_undocumented_")
             ls = sorted(links.get(f, ()))
             if ls:
                 line += " → " + ", ".join(f"`{x}`" for x in ls[:8]) + (f" (+{len(ls) - 8})" if len(ls) > 8 else "")

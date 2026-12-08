@@ -40,6 +40,8 @@ class ChangeReportTest(unittest.TestCase):
             class A: pass
             a = A(); a.repo, a.base, a.head, a.task, a.narrative = repo, "HEAD~1", "HEAD", "t", None
             out = cr.build(a)
+            a.redact_authors = True
+            public = cr.build(a)
 
         self.assertIn("Added: `fee()`", out)          # new method
         self.assertIn("Changed: `send()`", out)       # multi-line signature, body edit
@@ -48,6 +50,9 @@ class ChangeReportTest(unittest.TestCase):
         self.assertIn("**Payments / money**", out)    # sensitive path flagged
         self.assertIn("+  web3dart: ^3.0.3", out)     # dependency diff shown
         self.assertIn("TODO(author)", out)            # narrative left for the author
+        self.assertRegex(out, r"- `[a-f0-9]+` \d{4}-\d{2}-\d{2} \d{2}:\d{2} t: change")
+        self.assertNotRegex(public, r"\d{2}:\d{2} t: change")
+        self.assertRegex(public, r"- `[a-f0-9]+` \d{4}-\d{2}-\d{2} \d{2}:\d{2}: change")
 
     def test_working_tree_report_preserves_index_and_includes_new_files(self):
         with tempfile.TemporaryDirectory() as repo:

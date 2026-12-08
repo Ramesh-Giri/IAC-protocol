@@ -5,6 +5,8 @@ see exactly what an agent changed without reading the diff.
 Reports combine Git-derived facts with an author narrative so reviewers can
 understand changed flows, files, verification and release impact in one place.
 Site-specific report examples and the original prose live in ignored local/.
+Use --redact-authors for public artifacts that must omit private Git author names;
+commit IDs, dates, subjects and diff facts remain unchanged.
 
 Two halves:
   FACTS      generated here from git, so they cannot be misreported: commits,
@@ -247,7 +249,8 @@ def build(args):
     L.append("## Commits\n")
     for c in commits:
         h, an, dt, s = c.split("|", 3)
-        L.append(f"- `{h}` {dt} {an}: {s}")
+        author = "" if getattr(args, "redact_authors", False) else " " + an
+        L.append(f"- `{h}` {dt}{author}: {s}")
     for m in merges:
         h, s = m.split("|", 1)
         L.append(f"- merge `{h}`: {s}")
@@ -289,6 +292,7 @@ def main():
     ap.add_argument("--task")
     ap.add_argument("--working-tree", action="store_true", help="report uncommitted tracked and nonignored new files; no Git writes")
     ap.add_argument("--narrative", help="markdown file with the Part 1 sections filled in")
+    ap.add_argument("--redact-authors", action="store_true", help="omit Git author names from public reports; preserve other generated facts")
     ap.add_argument("--out")
     ap.add_argument("--check", metavar="FILE", help="exit 1 if FILE still has TODO(author)")
     args = ap.parse_args()
