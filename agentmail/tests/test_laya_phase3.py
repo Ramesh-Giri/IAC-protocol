@@ -137,6 +137,10 @@ class Phase3ScoringTests(unittest.TestCase):
             phase3.collect(rows, predictions, out)
             phase3.collect(rows, predictions, out)
             cache = phase3.jsonl(out / "cascade.jsonl")
+            failures = phase3.jsonl(out / "cascade-failures.jsonl")
+            self.assertEqual(len(failures), 1)
+            self.assertEqual(failures[0]["error_type"], "RuntimeError")
+            self.assertEqual(failures[0]["cache_key"], cache_key(rows[0]["task_text"]))
             self.assertEqual(len(cache), 2)
             self.assertEqual(attempts.count(rows[0]["task_text"]), 2)
             self.assertEqual(attempts.count(rows[1]["task_text"]), 1)
@@ -183,6 +187,14 @@ class Phase3ScoringTests(unittest.TestCase):
         rejected = phase3.compare_device_features([original], [identical])
         self.assertFalse(rejected["accepted"])
         self.assertEqual(rejected["cascade_threshold_changes"][0]["threshold"], .75)
+
+    def test_cli_nested_choice_uses_indented_structured_output(self):
+        from contextlib import redirect_stdout
+        import io
+        output = io.StringIO()
+        with redirect_stdout(output):
+            phase3.emit({"choice": {"predictor": "zero-shot", "threshold": .75}, "passes": True})
+        self.assertEqual(output.getvalue(), 'choice:\n  predictor: "zero-shot"\n  threshold: 0.75\npasses: true\n')
 
     def test_runtime_dispatch_preserves_raw_floor_input(self):
         raw = "Read tokens from Wallet Keys and verify."

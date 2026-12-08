@@ -256,6 +256,10 @@ def fit(train, validation, features, out):
         "train_sha256": sha(out.parent / "data/train.jsonl"), "validation_sha256": sha(out.parent / "data/validation.jsonl"),
         "feature_sha256": sha(out / "features.jsonl"), "synthetic_rows": 0,
         "training_weighting": "equal class mass; equal family mass within class", "training_weight_diagnostics": weight_diagnostics,
+        "source_sha256": {name: sha(ROOT/name) for name in SOURCE_FILES},
+        "compute_provenance_sha256": {name: sha(out/name) for name in
+            ("device-adoption.json", "device-parity-report.json", "device-parity-independent-check.json", "device-candidate-verification.json")
+            if (out/name).exists()},
         "host_rule_validation": rule_score, "host_head_fitted": True, "host_head_selected_for_full_validation": need_host})
     return artifacts
 
@@ -294,8 +298,12 @@ def collect_requests(request_rows, out):
                     raise ValueError("cascade result cache identity mismatch")
                 with path.open("a") as stream:
                     stream.write(json.dumps(result, sort_keys=True) + "\n")
-            except Exception:
+            except Exception as exc:
                 errors += 1
+                failure = {"cache_key": futures[future], "error_type": type(exc).__name__,
+                           "error": sanitize_text(str(exc), 500)}
+                with (out / "cascade-failures.jsonl").open("a") as stream:
+                    stream.write(json.dumps(failure, sort_keys=True) + "\n")
             print(f"cascade: {i + 1}/{len(futures)}; failed={errors}", file=sys.stderr, flush=True)
     if errors:
         raise RuntimeError("cascade calls failed; successful records retained, rerun this stage to fill missing entries")
@@ -469,7 +477,10 @@ def freeze(base, out):
     if sources["agentmail/lib/laya_safety.py"] != "a9c1f6d3c8ff8ce7c8b38dae0fa100d91f100df01c76377f5f5c5c8cb803ac58":
         raise ValueError("locked security floor changed")
     artifacts = {p.name: sha(p) for p in out.iterdir() if p.name in {
-        "head-0.01.json", "head-0.1.json", "feature-contract.json", "features.jsonl", "cascade.jsonl", "cascade-inputs.jsonl", "cascade-inputs-early.jsonl", "selection.json", "fit-provenance.json"}}
+        "head-0.01.json", "head-0.1.json", "feature-contract.json", "features.jsonl", "cascade.jsonl", "cascade-inputs.jsonl", "cascade-inputs-early.jsonl", "selection.json", "fit-provenance.json",
+        "device-adoption.json", "device-parity-report.json", "device-parity-independent-check.json", "device-candidate-verification.json",
+        "cpu-retained-features.jsonl", "cpu-retained-feature-contract.json", "cascade-failures.jsonl",
+        "executor-source-manifest.json", "executor-final-manifest.json"}}
     config = {"version": 3, "advisory_only": True, "choice": selection["choice"], "validation_passes": selection["validation"]["passes"],
               "artifacts_sha256": artifacts, "source_sha256": sources,
               "data_sha256": {name: sha(base / "data" / name) for name in ("train.jsonl", "validation.jsonl")},
@@ -518,9 +529,14 @@ def evaluate(input_path, freeze_path, destination, threads):
     return {"rows": len(input_rows), "passes": report["floor_on"]["passes"], "report_sha256": sha(destination / "report.json")}
 
 
-def emit(value):
+def emit(value, indent=0):
     for key, item in value.items():
-        print(f"{key}: {json.dumps(item, sort_keys=True)}")
+        prefix = " " * indent
+        if isinstance(item, dict):
+            print(f"{prefix}{key}:")
+            emit(item, indent + 2)
+        else:
+            print(f"{prefix}{key}: {json.dumps(item, sort_keys=True)}")
 
 
 class Parser(argparse.ArgumentParser):
