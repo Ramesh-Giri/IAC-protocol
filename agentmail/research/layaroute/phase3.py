@@ -396,12 +396,22 @@ def emit(value):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        emit({"error": message, "help": "Use --stage features|fit|collect|select|freeze, --base DIR; or evaluate with --input FILE --freeze FILE --output DIR."})
+        flags = ", ".join(option for action in self._actions for option in action.option_strings)
+        emit({"error": message, "help": "Valid flags: " + flags + "; run phase3.py --help for stage examples."})
         self.exit(2)
 
 
 def main():
-    parser = Parser(description=__doc__)
+    if sys.argv[1:] in (["-v"], ["-V"], ["--version"]):
+        print("3.0.0")
+        return 0
+    if not sys.argv[1:]:
+        emit({"bin": str(Path(__file__).resolve()).replace(str(Path.home()), "~", 1),
+              "description": "Fit and freeze the declared binary study, or evaluate once as validator.",
+              "status": "No stage selected; no private data read.",
+              "help": "Run phase3.py --help; train/validation stages require --stage and --base."})
+        return 0
+    parser = Parser(description=__doc__, epilog="Examples: phase3.py --base <private>/phase3 --stage fit; phase3.py --stage evaluate --input <input> --freeze <freeze> --output <new-dir>")
     parser.add_argument("--stage", choices=("features", "fit", "collect", "select", "freeze", "evaluate"), required=True)
     parser.add_argument("--base", type=Path, help="private phase3 directory containing data/train.jsonl and data/validation.jsonl")
     parser.add_argument("--threads", type=int, default=2)
