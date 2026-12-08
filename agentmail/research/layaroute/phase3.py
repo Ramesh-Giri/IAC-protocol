@@ -103,7 +103,7 @@ def feature_identity(model_path):
             "embedding": "mean-pool-512; L2; binary log-p/5; intercept; v1"}
 
 
-def extract(input_rows, output, threads=2, model_path=None, expected=None, validation_count=0):
+def extract(input_rows, output, threads=2, model_path=None, expected=None, validation_count=0, device="cpu"):
     """Local frozen checkpoint only; append cache is keyed by text and identity."""
     import torch
     from laya import Router
@@ -117,12 +117,21 @@ def extract(input_rows, output, threads=2, model_path=None, expected=None, valid
         raise ValueError("frozen checkpoint/questions identity mismatch")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    if device == "mps" and not torch.backends.mps.is_available():
+        raise ValueError("MPS is unavailable in this runtime; retain the CPU run")
     torch.set_num_threads(threads)
     torch.manual_seed(SEED)
-    router = Router(models={"english": str(model_path)}, device="cpu", vega=False)
-    embed = embed_fn_from_agent(router.load("english"), max_length=512, batch_size=1)
+    router = Router(models={"english": str(model_path)}, device=device, vega=False)
+    agent = router.load("english")
+    embed = embed_fn_from_agent(agent, max_length=512, batch_size=1)
     output.mkdir(parents=True, exist_ok=True)
     cache_path = output / "features.jsonl"
+    if device == "mps" and cache_path.exists():
+        raise ValueError("MPS features require a fresh output directory; never reuse the CPU cache")
+    if device == "cpu" and cache_path.exists() and (output / "feature-contract.json").exists():
+        previous = json.loads((output / "feature-contract.json").read_text())
+        if str(previous.get("compute_device", "cpu")).startswith("mps"):
+            raise ValueError("refusing to relabel an MPS cache as CPU extraction")
     cache = {r["key"]: r for r in jsonl(cache_path)} if cache_path.exists() else {}
     dump(output / "feature-contract.json", {"identity": identity, "checkpoint": str(model_path)})
     feature_rows = []
@@ -141,8 +150,66 @@ def extract(input_rows, output, threads=2, model_path=None, expected=None, valid
                       if needs_cascade(f["probabilities"], .9, False)]
             blind_packets(needed, output / "cascade-inputs-early.jsonl")
             print(f"validation_features_ready: {validation_count}; early_cascade_briefs: {len(needed)}", file=sys.stderr, flush=True)
-    dump(output / "feature-contract.json", {"identity": identity, "checkpoint": str(model_path)})
+    if device == "mps" and not str(agent.device).startswith("mps"):
+        raise ValueError("MPS extraction fell back to CPU; retain the original CPU run")
+    dump(output / "feature-contract.json", {"identity": identity, "checkpoint": str(model_path),
+                                           "compute_device": str(agent.device), "torch_version": torch.__version__})
     return feature_rows
+
+
+def compare_device_features(cpu, mps):
+    """Report numerical and policy-decision parity, without gold or model fitting."""
+    import numpy as np
+    if len(cpu) != len(mps) or not cpu:
+        raise ValueError("device parity row counts mismatch")
+    probability_delta, embedding_delta, argmax_changes, threshold_changes = 0., 0., [], []
+    for i, (left, right) in enumerate(zip(cpu, mps)):
+        if left["key"] != right["key"]:
+            raise ValueError("device parity input/checkpoint identity mismatch")
+        a, b = np.asarray(left["embedding"]), np.asarray(right["embedding"])
+        if a.shape != b.shape or not np.isfinite(a).all() or not np.isfinite(b).all():
+            raise ValueError("invalid device parity embeddings")
+        embedding_delta = max(embedding_delta, float(np.max(np.abs(a - b))))
+        for name in DECISIONS:
+            x, y = left["probabilities"][name], right["probabilities"][name]
+            if not all(np.isfinite(p) and 0 <= p <= 1 for p in (x, y)):
+                raise ValueError("invalid device parity probabilities")
+            probability_delta = max(probability_delta, abs(x - y))
+            if (x >= .5) != (y >= .5):
+                argmax_changes.append({"row": i, "decision": name})
+            if name in ("security", "strong"):
+                for threshold in (.75, .9):
+                    if (max(x, 1-x) < threshold) != (max(y, 1-y) < threshold):
+                        threshold_changes.append({"row": i, "decision": name, "threshold": threshold})
+    return {"rows": len(cpu), "max_abs_probability_delta": probability_delta, "max_abs_embedding_delta": embedding_delta,
+            "zero_shot_argmax_changes": argmax_changes, "cascade_threshold_changes": threshold_changes,
+            "accepted": not argmax_changes and not threshold_changes}
+
+
+def device_parity(input_path, destination, threads):
+    """Host-only fixed-sample CPU/MPS faithfulness gate; never reads gold labels."""
+    import gc
+    import torch
+    if not torch.backends.mps.is_available():
+        raise ValueError("MPS is unavailable in this runtime; retain the CPU run")
+    if destination.exists():
+        raise ValueError("device parity destination must be new for fresh CPU/MPS extraction")
+    sample = jsonl(input_path)
+    if len(sample) != 50 or any(set(row) != {"task_text"} for row in sample):
+        raise ValueError("device parity requires the fixed fifty-row text-only input")
+    cpu = extract(sample, destination / "cpu", threads, device="cpu")
+    contract = json.loads((destination / "cpu/feature-contract.json").read_text())
+    gc.collect()
+    mps = extract(sample, destination / "mps", threads, contract["checkpoint"], contract["identity"], device="mps")
+    report = {**compare_device_features(cpu, mps), "input_sha256": sha(input_path),
+              "source_sha256": {name: sha(ROOT/name) for name in SOURCE_FILES},
+              "feature_identity": contract["identity"], "cpu_features_sha256": sha(destination / "cpu/features.jsonl"),
+              "mps_features_sha256": sha(destination / "mps/features.jsonl")}
+    dump(destination / "report.json", report)
+    if not report["accepted"]:
+        raise RuntimeError("CPU/MPS changed an argmax or declared cascade boundary; retain CPU features")
+    return {"device_parity": "PASS", "max_abs_probability_delta": report["max_abs_probability_delta"],
+            "max_abs_embedding_delta": report["max_abs_embedding_delta"], "report_sha256": sha(destination / "report.json")}
 
 
 def cached_features(input_rows, output):
@@ -474,17 +541,24 @@ def main():
               "help": "Run phase3.py --help; train/validation stages require --stage and --base."})
         return 0
     parser = Parser(description=__doc__, epilog="Examples: phase3.py --base <private>/phase3 --stage fit; phase3.py --stage evaluate --input <input> --freeze <freeze> --output <new-dir>")
-    parser.add_argument("--stage", choices=("features", "fit", "cascade-packets", "collect", "select", "freeze", "evaluate"), required=True)
+    parser.add_argument("--stage", choices=("features", "device-parity", "fit", "cascade-packets", "collect", "select", "freeze", "evaluate"), required=True)
     parser.add_argument("--base", type=Path, help="private phase3 directory containing data/train.jsonl and data/validation.jsonl")
     parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--input", type=Path, help="blind cascade input for collect, or validator evaluation input")
+    parser.add_argument("--device", choices=("cpu", "mps"), default="cpu", help="feature extraction device; MPS requires the host parity gate")
+    parser.add_argument("--input", type=Path, help="fixed parity sample, blind cascade input, or validator evaluation input")
     parser.add_argument("--freeze", type=Path, help="frozen-router.json for validator evaluation only")
-    parser.add_argument("--output", type=Path, help="existing cache directory for blind collect, or new validator evaluation directory")
+    parser.add_argument("--output", type=Path, help="separate feature/parity output, blind cache directory, or new validator evaluation directory")
     args = parser.parse_args()
     try:
         if args.threads < 1 or args.threads > 4:
             raise ValueError("--threads must be between 1 and 4")
-        if args.stage == "collect" and (args.input is not None or args.output is not None):
+        if args.device != "cpu" and args.stage != "features":
+            parser.error("--device applies only to features; device-parity tests both devices itself")
+        if args.stage == "device-parity":
+            if not all((args.input, args.output)) or args.base is not None:
+                parser.error("device-parity requires --input and --output, with no --base")
+            result = device_parity(args.input, args.output, args.threads)
+        elif args.stage == "collect" and (args.input is not None or args.output is not None):
             if not all((args.input, args.output)) or args.base is not None:
                 parser.error("blind collect requires --input and --output, with no --base")
             if not args.output.is_dir():
@@ -498,14 +572,16 @@ def main():
         else:
             if args.base is None:
                 parser.error("--base is required for train/validation stages")
-            out = args.base / "build"
+            if args.output is not None and args.stage != "features":
+                parser.error("--output applies only to features, blind collect, device-parity or evaluate")
+            out = args.output if args.stage == "features" and args.output is not None else args.base / "build"
             out.mkdir(parents=True, exist_ok=True)
             if args.stage == "freeze":
                 result = freeze(args.base, out)
             else:
                 train, validation = load_data(args.base)
                 if args.stage == "features":
-                    extract(validation + train, out, args.threads, validation_count=len(validation))
+                    extract(validation + train, out, args.threads, validation_count=len(validation), device=args.device)
                 else:
                     features = cached_features(train + validation, out)
                     if args.stage == "fit":

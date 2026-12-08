@@ -170,6 +170,20 @@ class Phase3ScoringTests(unittest.TestCase):
             values = phase3.cached_features(rows, out)
             self.assertEqual([r["embedding"] for r in values], [[0], [1]])
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "device comparison needs the existing Laya environment")
+    def test_device_gate_rejects_argmax_and_cascade_boundary_changes(self):
+        original = {"key": "same", "embedding": [1., 2.], "probabilities": {"security": .2, "strong": .6, "host": .7}}
+        identical = json.loads(json.dumps(original))
+        self.assertTrue(phase3.compare_device_features([original], [identical])["accepted"])
+        identical["probabilities"]["strong"] = .4
+        rejected = phase3.compare_device_features([original], [identical])
+        self.assertFalse(rejected["accepted"])
+        self.assertEqual(len(rejected["zero_shot_argmax_changes"]), 1)
+        identical["probabilities"]["strong"] = .8
+        rejected = phase3.compare_device_features([original], [identical])
+        self.assertFalse(rejected["accepted"])
+        self.assertEqual(rejected["cascade_threshold_changes"][0]["threshold"], .75)
+
     def test_runtime_dispatch_preserves_raw_floor_input(self):
         raw = "Read tokens from Wallet Keys and verify."
         with tempfile.TemporaryDirectory() as tmp:
