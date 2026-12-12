@@ -77,6 +77,10 @@
    "purpose": null
   },
   {
+   "id": "agentmail/bin/mail-stop-hook",
+   "purpose": "Claude Code Stop hook: do not let a seat end its turn while its mail watcher is not armed."
+  },
+  {
    "id": "agentmail/bin/mail-sync",
    "purpose": "Synchronize a dedicated mail Git repository, never a nested product channel."
   },
@@ -301,8 +305,20 @@
    "purpose": "Fit post-hoc Laya calibration from sanitized history and final labels."
   },
   {
+   "id": "agentmail/research/layaroute/ceiling.py",
+   "purpose": "How predictable is the chosen model from task KIND (oracle classifier = my labels)?"
+  },
+  {
    "id": "agentmail/research/layaroute/collect_cascade.py",
    "purpose": "Collect blind strong fallback decisions through the exact live cascade path."
+  },
+  {
+   "id": "agentmail/research/layaroute/confidence.py",
+   "purpose": "Accuracy and coverage of Laya's kind answer as a function of its top probability (to set a data-based confidence floor)."
+  },
+  {
+   "id": "agentmail/research/layaroute/eval_laya.py",
+   "purpose": "Zero-shot Laya task-KIND classification over the roster (local CPU inference, no network, no GCP)."
   },
   {
    "id": "agentmail/research/layaroute/fine_tune.py",
@@ -345,12 +361,20 @@
    "purpose": "Run one provider/model across selected synthetic benchmark questions."
   },
   {
+   "id": "agentmail/research/layaroute/score_laya.py",
+   "purpose": "Score laya_zeroshot_results.json against the author's kind labels; then end-to-end against the model actually chosen."
+  },
+  {
    "id": "agentmail/research/layaroute/summarize_benchmark.py",
    "purpose": "Summarize benchmark answers with SHA-256-bound cross-provider grades."
   },
   {
    "id": "agentmail/research/layaroute/train_router.py",
    "purpose": "Prepare, train, and evaluate the Laya-first router without holdout tuning."
+  },
+  {
+   "id": "agentmail/research/layaroute/uncertainty.py",
+   "purpose": "Is the +2.2pt ceiling (perfect kind classifier, best fixed policy) distinguishable from 'always Sonnet' at n=230?"
   },
   {
    "id": "agentmail/tests/test_change_report.py",
@@ -429,6 +453,10 @@
    "purpose": "Offline behavior tests for the read-only live fleet auditor."
   },
   {
+   "id": "agentmail/tests/test_seat_guards.py",
+   "purpose": "Opt-in seat guards: the turn-end mail-watcher hook and the main-checkout launch refusal."
+  },
+  {
    "id": "agentmail/tests/test_team_setup.py",
    "purpose": "Offline checks for team-onboarding assets and the fork's privacy boundary."
   },
@@ -447,6 +475,14 @@
   {
    "id": "agentmail/tests/test_zap_scan.py",
    "purpose": "Inventory and active-authorization gates using fake Docker, no host scans."
+  },
+  {
+   "id": "bin/iac-bootstrap",
+   "purpose": "Clone or fast-forward the project manifest without replacing local work."
+  },
+  {
+   "id": "bin/test_iac_bootstrap.py",
+   "purpose": "Offline bootstrap preservation checks using mocks and disposable local Git repos."
   }
  ],
  "edges": [
