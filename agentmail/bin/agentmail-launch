@@ -37,7 +37,9 @@ WHAT IT GUARANTEES
     wrappers consume its launch result, which proves window creation, not task
     readiness. Laya evidence is logged beside the roster model and never changes
     any launch decision. Modes off/shadow/advisory are site-local; only security
-    advice can be printed or mailed. Private JSONL joins to seat-close outcomes. --self-check fakes all captures, keys and window creation.
+    advice can be printed or mailed.
+    Two opt-in guards, off by default (rule 71): _isolation_refusal and the
+    mail-stop-hook wired into Claude child commands. Private JSONL joins to seat-close outcomes. --self-check fakes all captures, keys and window creation.
 """
 
 from __future__ import annotations
@@ -667,6 +669,22 @@ def applescript_quote(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _isolation_refusal(seat: dict) -> str | None:
+    """Opt-in (IAC_WORKTREE_ISOLATION_ENABLED=1): a task seat must not work in a repo's main checkout.
+    Roster "main_checkout": true exempts a read-only seat or the standing integrator."""
+    if (os.environ.get("IAC_WORKTREE_ISOLATION_ENABLED") != "1" or not seat.get("task_id")
+            or seat.get("role") != "child" or seat.get("main_checkout") is True):
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    probe = subprocess.run(["git", "-C", seat["home"], "rev-parse", "--path-format=absolute",
+                            "--git-dir", "--git-common-dir"], capture_output=True, text=True, env=env)
+    dirs = probe.stdout.splitlines()
+    if probe.returncode or len(dirs) != 2 or dirs[0] != dirs[1]:  # not a repo, or a linked worktree
+        return None
+    return (f"{seat['id']}: home {seat['home']} is a repository's main checkout; lease a worktree for the task, "
+            'or set "main_checkout": true in the roster for a seat that does not edit code')
+
+
 def build_command(seat: dict, mail_root: str) -> str:
     """The shell one-liner for one seat. Nothing here is implicit: the model,
     the permission mode and the boot prompt are all visible in the command, so
@@ -716,6 +734,11 @@ def build_command(seat: dict, mail_root: str) -> str:
             home = Path(seat.get("home") or "").resolve()
             if treehouse_root.exists() and treehouse_root.resolve() in (home, *home.parents):
                 parts += ["--add-dir", str(treehouse_root)]
+            if os.environ.get("IAC_STOP_HOOK_ENABLED") == "1":
+                hook = shlex.join([sys.executable, str(Path(__file__).resolve().with_name("mail-stop-hook")),
+                                   sid, "-d", mail_root])
+                parts += ["--settings", json.dumps(
+                    {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": hook}]}]}})]
         # --add-dir takes several values: without "--" Claude reads the boot prompt as one more directory.
         parts += ["--", prompt]
     elif runtime == "codex-cli":
@@ -1212,6 +1235,8 @@ def main(argv=None) -> int:
     # Validate every command before opening any terminal.
     try:
         for seat in chosen:
+            if refusal := _isolation_refusal(seat):
+                raise ValueError(refusal)
             build_command(seat, mail_root)
     except ValueError as exc:
         ap.error(str(exc))
