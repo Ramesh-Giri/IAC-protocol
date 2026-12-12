@@ -625,3 +625,15 @@ The human never closes agent-created tabs, panes, windows or watchers.
 ## 70. Run the live rule auditor before reporting
 
 Main agents run `agentmail/bin/rule-check` at the end of every turn and before reporting to the operator; every `VIOLATION` is fixed or reported.
+
+## 71. Opt-in seat guards
+
+Both are off by default; set the variable to `1` in the environment that runs `agentmail-launch`.
+
+`IAC_WORKTREE_ISOLATION_ENABLED`: the launcher refuses a child seat that has a `task_id` and whose home is a Git repository's main checkout; a linked worktree or a non-repository folder is allowed.
+Roster `"main_checkout": true` exempts a read-only seat or the standing integrator (rule 31).
+One refusal stops the whole launch selection, and `--resume-startup` does not re-check.
+
+`IAC_STOP_HOOK_ENABLED`: a Claude child seat is launched with a Stop hook (`mail-stop-hook`) that blocks ending a turn, once, while no `mail-watch` holds that seat's watch lock.
+Only the toolkit's `mail-watch` counts as armed (rule 20); Codex and custom runtimes are not covered.
+The hook fails open on any mailbox error and is not a substitute for `fleet-guard`.

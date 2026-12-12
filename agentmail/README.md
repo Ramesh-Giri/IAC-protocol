@@ -140,6 +140,8 @@ echo "The payments API contract changed, see PR #30." | \
 IAC_QUIET_ACKS_ENABLED=1 ./bin/mail-watch web
 ```
 
+Two launch guards are also opt-in ([rule 71](OPERATIONAL_RULES.md#71-opt-in-seat-guards)): `IAC_WORKTREE_ISOLATION_ENABLED=1` refuses a task seat homed in a main checkout, and `IAC_STOP_HOOK_ENABLED=1` adds a Claude Stop hook that keeps a seat from ending its turn without a mail watcher.
+
 ## The documents
 
 - **[SPEC.md](SPEC.md)** — the wire protocol: message format, filename

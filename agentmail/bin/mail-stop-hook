@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Claude Code Stop hook: do not let a seat end its turn while its mail watcher is not armed.
+
+    mail-stop-hook SEAT -d MAIL_DIR
+
+agentmail-launch wires this into a Claude child seat when IAC_STOP_HOOK_ENABLED=1.
+"Armed" means a running mail-watch holds the watch-SEAT lock.
+Exit 2 blocks the stop and shows stderr to the model; it blocks at most once per turn.
+Any error exits 0: a broken mailbox must never trap a seat.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from iac import lock
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="mail-stop-hook")
+    parser.add_argument("seat")
+    parser.add_argument("-d", "--mail-root", required=True)
+    args = parser.parse_args()
+    try:
+        if json.load(sys.stdin).get("stop_hook_active"):
+            return 0
+    except (ValueError, AttributeError):
+        pass
+    try:
+        if not Path(args.mail_root).is_dir():
+            return 0
+        with lock(args.mail_root, "watch-" + args.seat):
+            pass
+    except RuntimeError:  # busy: the watcher holds it
+        return 0
+    except (OSError, ValueError):
+        return 0
+    watch = Path(__file__).resolve().with_name("mail-watch")
+    print(f"Your mail watcher is not armed. Arm it with your persistent notification tool before ending "
+          f"the turn: {watch} {args.seat} -d {args.mail_root}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
