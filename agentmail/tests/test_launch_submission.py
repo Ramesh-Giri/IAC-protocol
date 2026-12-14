@@ -58,6 +58,43 @@ class LaunchSubmissionTests(unittest.TestCase):
                 self.assertEqual(gate([seat], ""), [expected.replace("codex weekly", "codex-alt weekly")])
                 self.assertEqual(gate([seat], "operator instruction"), [])
 
+    def test_gate_refresh_is_opt_in_and_rechecks_headroom(self):
+        gate = runpy.run_path(str(BIN / "agentmail-launch"))["_launch_gate_problems"]
+        seat = {"id": "fixture", "role": "child", "runtime": "claude-code"}
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache.json"
+
+            def save(pct, age=0):
+                cache.write_text(json.dumps({"checked_at": time.time() - age,
+                                             "weekly_pct_left": {"claude": pct}}))
+
+            def refresh(command, **kwargs):
+                self.assertEqual(command, [str(BIN / "fleet-usage")])
+                self.assertNotIn("timeout", kwargs)
+                save(12)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.dict(gate.__globals__, HEADROOM_CACHE=str(cache)), \
+                    patch("subprocess.run", side_effect=refresh) as run:
+                save(80, age=7300)
+                self.assertIn("no fleet-usage reading", gate([seat], "")[0])
+                self.assertEqual(gate([seat], "operator word", refresh_usage=True), [])
+                self.assertEqual(gate([dict(seat, role="parent")], "", refresh_usage=True), [])
+                run.assert_not_called()
+
+                self.assertIn("headroom is 12%", gate([seat], "", refresh_usage=True)[0])
+                run.assert_called_once()
+                save(80)
+                self.assertEqual(gate([seat], "", refresh_usage=True), [])
+                run.assert_called_once()
+
+                cache.unlink()
+                run.side_effect = None
+                run.return_value = subprocess.CompletedProcess([], 1)
+                self.assertIn("refresh exited with status 1", gate([seat], "", refresh_usage=True)[0])
+                run.return_value = subprocess.CompletedProcess([], 0)
+                self.assertIn("no fleet-usage reading", gate([seat], "", refresh_usage=True)[0])
+
     def test_run_emits_queued_or_error_with_pipe_or_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

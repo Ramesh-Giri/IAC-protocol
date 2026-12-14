@@ -103,6 +103,7 @@ Execute an attachment script rather than typing a command into a startup-sensiti
 A shell startup prompt can consume keystrokes.
 Submit a boot prompt only after inspecting startup state, then confirm activity and a task ACK.
 Do not infer submission from text sitting in a composer.
+For a bridge launch, the bridge owns startup failure reporting when the seat's roster `startup_owner`, the launcher's `AGENTMAIL_SEAT`, and the assigned task sender all identify that bridge.
 
 ## 14. Recycle one seat without disturbing its neighbours
 
@@ -418,6 +419,8 @@ An author or reviewer never silently weakens a gate to manufacture a green resul
 Routine code, fixes, tests, docs and reviews run at medium effort on a mid-tier model.
 A seat may carry effort max only when its roster entry has a `max_effort_reason` naming security-critical or design work; `agentmail-launch` refuses the launch otherwise.
 Before any child launch the overseer runs `agentmail/bin/fleet-usage`; it caches each provider's weekly percent left for two hours.
+An applied launch with `--refresh-usage` can perform this check automatically when its cache is stale or missing.
+The option is also accepted by `fleet-start.command` before the seat list.
 `agentmail-launch --apply` refuses a child whose provider shows under twenty percent weekly headroom or whose reading is stale, unless `--override-headroom` carries the operator's literal word.
 For Codex seats, the headroom gate checks the account named by `codex_home` (default: `~/.codex`) and names that account in any refusal.
 The gate is a stop to ask, not a licence to spend: when one provider is drained, route to the other or wait for the reset, and say so to the operator.

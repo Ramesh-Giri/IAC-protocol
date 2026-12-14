@@ -4,7 +4,7 @@
 with the model and permission mode that seat was assigned.
 
     agentmail-launch [--all | --seat ID ...] [--overseer] [--apply] [--regrid]
-                     [--terminal auto|terminal|iterm|tmux|print] [-d MAIL_DIR]
+                     [--terminal auto|terminal|iterm|tmux|print] [--refresh-usage] [-d MAIL_DIR]
 
 DRY RUN BY DEFAULT. It prints the exact command it would run for each seat and
 changes nothing until --apply.
@@ -33,9 +33,11 @@ WHAT IT GUARANTEES
     build_command assembles argv; spawn creates the window, then checks tmux
     startup through fresh captures before each key. Unknown screens receive no
     keys. Folder trust and hooks review always require human action.
-    Uses stdlib, iac, model_guard and bounded phase-4 Laya advice; fleet
-    wrappers consume its launch result, which proves window creation, not task
-    readiness. Laya evidence is logged beside the roster model and never changes
+    tmux startup can also be verified by pickup of the seat's task mail.
+    The pane option @iac-startup-pickup records the verified pane pid.
+    @iac-startup-actor binds the original launcher identity to that pane process.
+    Uses stdlib, iac, model_guard and bounded phase-4 Laya advice.
+    Laya evidence is logged beside the roster model and never changes
     any launch decision. Modes off/shadow/advisory are site-local; only security
     advice can be printed or mailed.
     Two opt-in guards, off by default (rule 71): _isolation_refusal and the
@@ -47,17 +49,20 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from iac import local_config, local_site as resolve_site, valid_id
+from iac import headers, local_config, local_site as resolve_site, valid_id
 import model_guard as _mg
+from startup_screen import startup_state as _startup_state
 
 TOOL_VERSION = "1.1.0"
 
@@ -249,7 +254,7 @@ def find_mail_root(start: str) -> str | None:
         d = parent
 
 
-def _resend_boot_if_idle(pane: str, prompt: str, wait: int = 12, *, mail_read=None) -> bool:
+def _resend_boot_if_idle(pane: str, prompt: str | None, wait: int = 12, *, mail_read=None) -> bool:
     """Submit the boot prompt if the freshly-launched pane is sitting idle.
 
     An agent CLI handed its instruction as argv does not always execute it; the
@@ -260,18 +265,28 @@ def _resend_boot_if_idle(pane: str, prompt: str, wait: int = 12, *, mail_read=No
     Use the same capture and trust guards for literal text and subsequent keys.
     """
     try:
-        return _submit_until_working(pane, boot_prompt=prompt, capture_tries=wait, mail_read=mail_read)
+        return _submit_until_working(pane, boot_prompt=prompt, capture_tries=wait, mail_read=mail_read,
+                                     observe_only=not prompt)
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-def _mail_read_check(maildir: Path):
-    """Observe only messages seen in new/ that subsequently move to cur/."""
+def _mail_read_check(maildir: Path, task_id: str | None = None):
+    """Observe pickup of a task seen in new/ for this seat and assignment."""
     waiting = set()
+    examined = set()
 
     def read():
         for path in (maildir / "new").glob("*.md"):
-            if path.is_file() and not (maildir / "cur" / path.name).exists():
+            if path in examined or path.is_symlink() or (maildir / "cur" / path.name).exists():
+                continue
+            try:
+                task = headers(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            examined.add(path)
+            if (task.get("type") == "task" and task.get("to") == maildir.name
+                    and (not task_id or task.get("task_id") == task_id)):
                 waiting.add(path)
         return any(not path.exists() and (maildir / "cur" / path.name).is_file()
                    for path in waiting)
@@ -280,91 +295,39 @@ def _mail_read_check(maildir: Path):
     return read
 
 
-# A complete 0.177 composer is sufficient evidence on its own. Never paste
-# another copy of the argv prompt into a seat that may already have finished.
-_CODEX_MODEL = (r"GPT-\d+(?:\.\d+)*(?:-[A-Za-z0-9]+)* (?:low|medium|high|xhigh|max)(?: fast)? · "
-                r"(?:~|/)[^·]*(?: · (?P<title>.+))?")
-_CODEX_WARNINGS = r"(?:\s+⚠ [1-9]\d* warnings? · f2 to view)?"
-_STARTUP_BLOCKER = re.compile(
-    r"folder access|trust\s+this\s+folder|trust and continue|trust all|"
-    r"hooks?\s+(?:need|pending|review|require)|review hooks|hooks?.*review required|"
-    r"sign in (?:to|with)|not logged in|login (?:failed|required|error)|failed to log in|codex login|"
-    r"authentication (?:failed|required|error)|unauthorized|"
-    r"panicked at|segmentation fault|fatal error|codex (?:crashed|exited)|agentmail-run:|^error:|^panic:",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
-# Known idle suffixes only; a glyph by itself never proves input readiness.
-_IDLE_SCREENS = {
-    "claude-code": (r"─{3,}", r"❯(?: (?P<text>.*))?", r"─{3,}", r"\? for shortcuts"),
-    "codex-cli": (r"›(?: (?P<text>.*))?", r"\? for shortcuts"),
-    "codex-agents": (r"›(?: (?P<text>.*))?", _CODEX_MODEL,
-                     r"← for agents(?: · \? for shortcuts)?" + _CODEX_WARNINGS),
-    "codex-modern": (r"› (?P<text>.+)", _CODEX_MODEL, r"\? for shortcuts" + _CODEX_WARNINGS),
-}
-_STARTUP_TIPS = {
-    "└ Tip: Press ⌃t to open the full transcript.",
-    "└ Tip: When goals are enabled, use /goal to set or inspect the objective for a long-running task.",
-}
-
-
-def _startup_activity(line: str) -> str | None:
-    match = re.fullmatch(r"(?:esc to interrupt|to interrupt|"
-                         r"(?P<label>[•✻✽✶✳✢*·]\s+[^()]+|Working|Compacting)\s*"
-                         r"\([^()]*\besc to interrupt\))", line.strip())
-    if match:
-        label = (match["label"] or "").lstrip("•✻✽✶✳✢*· ").strip()
-        return "compacting" if label.startswith("Compacting") else "working"
-    return None
-
-
-def _startup_state(pane: str, prompt: str | None = None) -> str:
-    """Classify the current bottom UI block, never activity words in history."""
-    lines = [line.lstrip() for line in pane.splitlines() if line.strip()]
-    if not lines:
-        return "unknown"
-    if _STARTUP_BLOCKER.search("\n".join(line for line in lines if not line.startswith("GPT-"))):
-        return "blocked"
-    if activity := _startup_activity(lines[-1]):
-        return activity
-    for runtime, patterns in _IDLE_SCREENS.items():
-        if len(lines) < len(patterns):
-            continue
-        matches = [re.fullmatch(pattern + r"\s*", line)
-                   for pattern, line in zip(patterns, lines[-len(patterns):])]
-        if all(matches):
-            above = lines[:-len(patterns)]
-            while above and above[-1] in _STARTUP_TIPS:
-                above.pop()
-            for index in range(len(above) - 1, -1, -1):
-                activity = _startup_activity(above[index])
-                if activity and all(line in _STARTUP_TIPS for line in above[index + 1:]):
-                    return activity
-            text = next(match.groupdict()["text"] for match in matches if "text" in match.groupdict())
-            # Old titled layouts without the agents hint retain guarded boot resubmission.
-            if runtime == "codex-agents" or (runtime == "codex-modern" and not matches[1]["title"]):
-                if not text or text == "Ask Codex to do anything":
-                    return "ready"
-            # Only a complete turn-ending marker separates prior transcript from idle.
-            if above and not re.fullmatch(r"Worked for \d+[hms](?: \d+[hms])*(?: • \d{1,2}:\d{2})?",
-                                          above[-1].strip()):
-                return "unknown"
-            if prompt is not None and text == prompt:
-                return "pending"
-            if not text or (runtime == "codex-modern" and text == "Ask Codex to do anything"):
-                return "idle"
-            return "unknown"
-    return "unknown"
-
-
 def _startup_idle_matches(pane: str, prompt: str | None = None) -> bool:
     return _startup_state(pane, prompt) in ("idle", "pending")
 
 
+STARTUP_TIMEOUT_S = 70
+
+
+def _pane_startup_status(pane: str) -> tuple[str, bool, str | None]:
+    status = _tmux(["display-message", "-p", "-t", pane,
+                    "#{pane_dead}|#{pane_pid}|#{@iac-startup-pickup}|#{@iac-startup-actor}"], check=False)
+    fields = status.stdout.strip().split("|", 3)
+    if status.returncode or len(fields) != 4 or not fields[1].isdecimal():
+        return "", False, None
+    dead, pid, picked_up_pid, launcher = fields
+    launcher_pid, _, actor = launcher.partition(" ")
+    launch_actor = actor if launcher_pid == pid and actor else None
+    return (pid, picked_up_pid == pid, launch_actor) if dead == "0" else ("", False, launch_actor)
+
+
+def _confirm_live_startup(pane: str, picked_up: bool) -> bool:
+    # A retained dead pane can still have a convincing last frame.
+    pid, _, _ = _pane_startup_status(pane)
+    if pid and picked_up:
+        try:
+            _tmux(["set-option", "-p", "-t", pane, "@iac-startup-pickup", pid], check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass  # Pickup already verified this launch.
+    return bool(pid)
+
+
 def _submit_until_working(pane: str, tries: int = 4, *,
                           boot_prompt: str | None = None, capture_tries: int = 16,
-                          mail_read=None) -> bool:
+                          mail_read=None, observe_only: bool = False) -> bool:
     """Verify startup, retrying submission only on a recognized composer.
 
     A long typed prompt arrives as a bracketed paste; Codex can swallow the
@@ -375,17 +338,20 @@ def _submit_until_working(pane: str, tries: int = 4, *,
     exact pending text can receive Enter after a separate successful capture.
     Unknown screens get no keys; Compacting gets bounded recaptures.
     """
-    import time
+    deadline = time.monotonic() + STARTUP_TIMEOUT_S
     pending_prompt = boot_prompt
     target = pane
     for _ in range(tries):
-        time.sleep(2)
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
         submitted = False
         # One guard for every capture, before and after submitting the prompt.
-        for attempt in range(capture_tries):
+        for _ in range(capture_tries):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
                 capture = subprocess.run(["tmux", "capture-pane", "-p", "-t", target],
-                                         capture_output=True, text=True, timeout=10)
+                                         capture_output=True, text=True, timeout=min(10, remaining))
                 screen = capture.stdout if capture.returncode == 0 else ""
             except (OSError, subprocess.SubprocessError):
                 screen = ""
@@ -393,26 +359,16 @@ def _submit_until_working(pane: str, tries: int = 4, *,
             if state == "blocked":
                 print(f"WARNING: {target}: startup blocked; no keys sent", file=sys.stderr)
                 return False
-            if state in ("working", "ready") or (mail_read and mail_read()):
-                # A retained dead pane can still have a convincing last frame.
-                if mail_read:
-                    live = _tmux(["display-message", "-p", "-t", target, "#{pane_dead}"], check=False)
-                    return live.returncode == 0 and live.stdout.strip() == "0"
-                return True
-            if not screen.strip():
-                time.sleep(1)
-                continue  # Unknown readiness must never result in a key press.
-            if state == "unknown" and mail_read and attempt + 1 < capture_tries:
-                # A new layout may still be a working seat. Observe without input.
-                time.sleep(1)
-                continue
-            if state == "compacting":
+            picked_up = bool(mail_read and mail_read())
+            if state in ("working", "ready") or picked_up:
+                return not mail_read or _confirm_live_startup(target, picked_up)
+            if observe_only or state == "compacting" or not screen.strip():
                 pass
             elif state == "unknown" or (state == "idle" and boot_prompt is None and pending_prompt is not None):
-                tail = screen.rstrip().splitlines()[-3:]
-                print(f"WARNING: {target}: unknown startup screen; no keys sent; "
-                      f"last 3 lines: {tail!r}", file=sys.stderr)
-                return False
+                if not mail_read:
+                    print(f"WARNING: {target}: unknown startup screen; no further keys sent", file=sys.stderr)
+                    return False
+                # A new layout may still be a working seat. Observe without input.
             elif boot_prompt is not None:
                 if state == "idle":
                     subprocess.run(["tmux", "send-keys", "-t", target, "-l", boot_prompt],
@@ -422,7 +378,9 @@ def _submit_until_working(pane: str, tries: int = 4, *,
                 # shortcut: capture and key delivery are separate; atomic readiness needs runtime support.
                 subprocess.run(["tmux", "send-keys", "-t", target, "Enter"], timeout=10)
                 submitted = True
-            time.sleep(1)
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+    if mail_read and mail_read() and _confirm_live_startup(target, picked_up=True):
+        return True
     print(f"WARNING: {target}: startup readiness unknown after {tries} attempts; trust withheld",
           file=sys.stderr)
     return False
@@ -540,9 +498,7 @@ def _self_check_startup_trust() -> None:
         warning = warnings.getvalue()
         assert warning.count("WARNING:") == warning_count, warning
         if "unknown startup screen" in warning:
-            assert "fixture" in warning and "last 3 lines:" in warning, warning
-            rejected_pane = captures[min(index, len(captures)) - 1]
-            assert repr(rejected_pane.rstrip().splitlines()[-3:]) in warning, warning
+            assert "fixture" in warning and "no further keys sent" in warning, warning
         assert 1 <= index <= (64 if entry != "submit" else 16), index
         return index
 
@@ -803,25 +759,19 @@ def _seat_task_dispatch(mail_root: str, seat_id: str, task_id: str | None) -> tu
     candidates = []
     for state in ("new", "cur"):
         folder = Path(mail_root) / seat_id / state
-        try:
-            paths = folder.glob("*.md")
-            for path in paths:
-                try:
-                    body = path.read_text(encoding="utf-8")
-                except OSError:
-                    continue
-                def field(name):
-                    match = re.search(rf"^{re.escape(name)}:\s*[\"']?([^\"'\n]+)", body, re.M)
-                    return match.group(1).strip() if match else None
-                if field("type") == "task" and field("task_id") == task_id:
-                    sent = field("sent") or ""
-                    candidates.append((sent, field("from"), field("id")))
-        except OSError:
-            continue
+        for path in folder.glob("*.md"):
+            if path.is_symlink():
+                continue
+            try:
+                task = headers(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if task.get("type") == "task" and task.get("task_id") == task_id and task.get("to") == seat_id:
+                candidates.append(task)
     if not candidates:
         return None, None
-    _, sender, message_id = max(candidates)
-    return sender, message_id
+    task = max(candidates, key=lambda entry: (entry.get("sent", ""), entry.get("id", "")))
+    return task.get("from"), task.get("id")
 
 
 def _mail_security_advice(mail_root: str, seat: dict, advisory: str) -> bool:
@@ -846,7 +796,8 @@ def _mail_security_advice(mail_root: str, seat: dict, advisory: str) -> bool:
         return False
 
 
-def _mail_startup_failure(mail_root: str, seat: dict, detail: str, advisory: str | None = None) -> bool:
+def _mail_startup_failure(mail_root: str, seat: dict, detail: str, advisory: str | None = None, *,
+                          launch_actor: str | None = None) -> bool:
     """Notify the assigned task lead when a startup check cannot safely proceed."""
     try:
         roster_path = Path(mail_root) / "roster.json"
@@ -854,6 +805,10 @@ def _mail_startup_failure(mail_root: str, seat: dict, detail: str, advisory: str
         agents = roster.get("agents") or {}
         owner = roster.get("roster_owner")
         sender, message_id = _seat_task_dispatch(mail_root, seat["id"], seat.get("task_id"))
+        startup_owner = agents.get(seat["id"], {}).get("startup_owner")
+        if launch_actor in agents and launch_actor == startup_owner == sender:
+            print(f"  startup failure reporting owned by {launch_actor}", file=sys.stderr)
+            return False
         recipient = sender if sender in agents else owner
         actor = os.environ.get("AGENTMAIL_SEAT")
         if actor not in agents:
@@ -953,7 +908,8 @@ def _regrid_live_seats() -> int:
 
 
 def spawn(kind: str, title: str, command: str, session: str | None = None, *,
-          mail_root: str | None = None) -> tuple[bool, str]:
+          mail_root: str | None = None, task_id: str | None = None,
+          runtime: str = "claude-code", launch_actor: str | None = None) -> tuple[bool, str]:
     if kind == "terminal":
         script = (f'tell application "Terminal"\n'
                   f'  activate\n'
@@ -970,7 +926,7 @@ def spawn(kind: str, title: str, command: str, session: str | None = None, *,
                   f'end tell')
     elif kind == "tmux":
         try:
-            mail_read = _mail_read_check(Path(mail_root) / title) if mail_root else None
+            mail_read = _mail_read_check(Path(mail_root) / title, task_id) if mail_root else None
             grid_session, grid_window = _grid_session(), _grid_window()
             has = _tmux(["has-session", "-t", f"={grid_session}"], check=False)
             if has.returncode:
@@ -987,6 +943,9 @@ def spawn(kind: str, title: str, command: str, session: str | None = None, *,
             if not pane_id:
                 raise RuntimeError("tmux did not return the new pane id")
             _tmux(["set-option", "-p", "-t", pane_id, "@seat", title])
+            if launch_actor:
+                _tmux(["set-option", "-p", "-F", "-t", pane_id, "@iac-startup-actor",
+                       "#{pane_pid} " + launch_actor], check=False)
             _configure_grid(grid_session, grid_window)
             target = pane_id
             # The boot prompt is passed as argv to the agent CLI, but it does not
@@ -1001,10 +960,10 @@ def spawn(kind: str, title: str, command: str, session: str | None = None, *,
             # spawn() receives the assembled shell line, not the prompt; the boot
             # prompt is its final quoted argument (build_command appends it last).
             try:
-                boot = shlex.split(command)[-1]
-            except Exception:
-                boot = ""
-            startup_ok = _resend_boot_if_idle(target, boot, mail_read=mail_read) if boot else False
+                boot = shlex.split(command)[-1] if runtime in ("claude-code", "codex-cli") else None
+            except (IndexError, ValueError):
+                boot = None
+            startup_ok = _resend_boot_if_idle(target, boot, mail_read=mail_read)
             _ensure_grid_client(grid_session, grid_window, detect_terminal())
             if not startup_ok:
                 return False, f"pane {pane_id}: startup did not reach a verified working state"
@@ -1034,7 +993,22 @@ HEADROOM_MIN_PCT = 20
 HEADROOM_MAX_AGE_S = 2 * 3600
 
 
-def _launch_gate_problems(chosen, override: str) -> list:
+def _fresh_headroom() -> dict | None:
+    try:
+        with open(HEADROOM_CACHE, encoding="utf-8") as fh:
+            cache = json.load(fh)
+        if not isinstance(cache, dict):
+            return None
+        age = time.time() - float(cache["checked_at"])
+        left = cache["weekly_pct_left"]
+        if math.isfinite(age) and 0 <= age < HEADROOM_MAX_AGE_S and isinstance(left, dict):
+            return left
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _launch_gate_problems(chosen, override: str, *, refresh_usage: bool = False) -> list:
     """Rule 46. Returns human-readable refusals; empty list means launch may proceed.
 
     - effort "max" needs roster field max_effort_reason (security or design work only);
@@ -1049,17 +1023,23 @@ def _launch_gate_problems(chosen, override: str) -> list:
     children = [s for s in chosen if s.get("role") != "parent"]
     if not children or override:
         return problems
-    try:
-        with open(HEADROOM_CACHE, encoding="utf-8") as fh:
-            cache = json.load(fh)
-        age = __import__("time").time() - float(cache.get("checked_at", 0))
-    except (OSError, ValueError):
-        cache, age = {}, None
-    if age is None or age > HEADROOM_MAX_AGE_S:
+    left = _fresh_headroom()
+    if left is None and refresh_usage and not problems:
+        print("Refreshing fleet usage before launch.", file=sys.stderr, flush=True)
+        try:
+            result = subprocess.run([str(Path(__file__).resolve().with_name("fleet-usage"))],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                left = _fresh_headroom()
+            else:
+                problems.append(f"fleet-usage refresh exited with status {result.returncode}")
+        except OSError:
+            problems.append("fleet-usage refresh could not start")
+    if left is None:
         problems.append("no fleet-usage reading under 2 h old; run agentmail/bin/fleet-usage first "
                         "(or --override-headroom '<operator word>')")
         return problems
-    left = cache.get("weekly_pct_left") or {}
     for seat in children:
         provider = "codex" if str(seat.get("runtime", "")).startswith("codex") else "claude"
         account = provider
@@ -1068,8 +1048,13 @@ def _launch_gate_problems(chosen, override: str) -> list:
             # Match fleet-usage's per-home cache labels, including the default login.
             account = "codex" if os.path.basename(home) == ".codex" else "codex-" + os.path.basename(home).replace(".codex-", "")
         pct = left.get(account)
-        if pct is None or pct < HEADROOM_MIN_PCT:
-            problems.append(f"{seat['id']}: {account} weekly headroom is {pct}% (< {HEADROOM_MIN_PCT}%); "
+        if type(pct) not in (int, float) or not 0 <= pct <= 100:
+            message = "weekly headroom is unavailable"
+        elif pct < HEADROOM_MIN_PCT:
+            message = f"weekly headroom is {pct}% (< {HEADROOM_MIN_PCT}%)"
+        else:
+            continue
+        problems.append(f"{seat['id']}: {account} {message}; "
                             f"route to the other provider or pass --override-headroom with the operator's word")
     return problems
 
@@ -1096,6 +1081,8 @@ def main(argv=None) -> int:
     ap.add_argument("--override-headroom", metavar="OPERATOR_WORD", default="",
                     help="launch although the provider's weekly headroom is under 20%% or the "
                          "fleet-usage cache is stale; value is the operator's literal instruction (rule 46)")
+    ap.add_argument("--refresh-usage", action="store_true",
+                    help="run fleet-usage once before an applied child launch if its cache is stale or missing")
     ap.add_argument("--self-check", action="store_true", help="check startup trust matching offline; launch nothing")
     args = ap.parse_args(argv)
 
@@ -1160,11 +1147,19 @@ def main(argv=None) -> int:
             print(f"startup resume plan: seat={sid} pane={pane_id} home={meta['home']}")
             print("dry run — re-run with --apply --resume-startup to inspect and answer a recognized screen.")
             return 0
-        prompt = shlex.split(build_command(meta, mail_root))[-1]
+        try:
+            _, verified_pickup, launch_actor = _pane_startup_status(pane_id)
+        except (OSError, subprocess.SubprocessError):
+            verified_pickup, launch_actor = False, None
+        if verified_pickup:
+            print(f"startup already verified by task pickup: {sid} ({pane_id})")
+            return 0
+        runtime = meta.get("runtime") or "claude-code"
+        prompt = shlex.split(build_command(meta, mail_root))[-1] if runtime in ("claude-code", "codex-cli") else None
         if not _resend_boot_if_idle(pane_id, prompt, wait=16,
-                                    mail_read=_mail_read_check(Path(mail_root) / sid)):
+                                    mail_read=_mail_read_check(Path(mail_root) / sid, meta.get("task_id"))):
             detail = f"pane {pane_id}: startup did not reach a verified working state"
-            _mail_startup_failure(mail_root, meta, detail)
+            _mail_startup_failure(mail_root, meta, detail, launch_actor=launch_actor)
             print(f"resume startup failed for {sid}: {detail}", file=sys.stderr)
             return 1
         print(f"startup resumed and working: {sid} ({pane_id})")
@@ -1257,12 +1252,15 @@ def main(argv=None) -> int:
         return 0
 
     # Rule 46 gates: max effort needs a written reason; a drained provider needs the operator's word.
-    problems = _launch_gate_problems(chosen, args.override_headroom)
+    problems = _launch_gate_problems(chosen, args.override_headroom, refresh_usage=args.refresh_usage)
     if problems:
         for line in problems:
             print(f"  REFUSED: {line}", file=sys.stderr)
         return 3
 
+    launch_actor = os.environ.get("AGENTMAIL_SEAT")
+    if launch_actor not in agents:
+        launch_actor = None
     ok = 0
     for seat in sorted(chosen, key=lambda s: (s.get("role") != "parent", s["id"])):
         # A seat added to roster.json but never `agentmail-init`ed has no maildir.
@@ -1285,9 +1283,10 @@ def main(argv=None) -> int:
         launch_seat = {**seat, "_effective_model": selected_model}
         # tmux startup checks are keyed by the pane id returned from spawn.
         good, detail = spawn(kind, seat["id"], build_command(launch_seat, mail_root),
-                             session=seat.get("project"), mail_root=mail_root)
+                             session=seat.get("project"), mail_root=mail_root, task_id=seat.get("task_id"),
+                             runtime=seat.get("runtime") or "claude-code", launch_actor=launch_actor)
         if not good:
-            _mail_startup_failure(mail_root, seat, detail, advisory)
+            _mail_startup_failure(mail_root, seat, detail, advisory, launch_actor=launch_actor)
         elif advisory:
             _mail_security_advice(mail_root, seat, advisory)
         print(f"  {'launched' if good else 'FAILED  '}  {seat['id']}"

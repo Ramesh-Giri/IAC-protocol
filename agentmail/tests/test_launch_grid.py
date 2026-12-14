@@ -146,6 +146,7 @@ class LaunchGridTests(unittest.TestCase):
         self.assertIn("IAC_GRID_SESSION", script)
         self.assertIn("IAC_GRID_WINDOW", script)
         self.assertIn("--terminal tmux --apply", script)
+        self.assertIn("LAUNCH_ARGS+=(--refresh-usage)", script)
         self.assertNotIn("join-pane", script)
         self.assertNotIn("${PROJECT}:${SEAT}", script)
 

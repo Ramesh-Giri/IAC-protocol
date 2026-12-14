@@ -13,6 +13,11 @@ Reads only. Costs ~nothing: /usage and /status are UI commands, not model calls.
 """
 from __future__ import annotations
 import argparse, glob, json, os, re, shutil, subprocess, sys, time, uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from iac import atomic_write
+from startup_screen import startup_blocked, startup_state
 
 CACHE = os.path.expanduser("~/.cache/iac/fleet-usage.json")  # read by agentmail-launch headroom gate (rule 46)
 
@@ -34,27 +39,42 @@ def probe(session: str, binary: str, command: str, boot_wait: int, read_wait: in
     win = f"usage-{uuid.uuid4().hex[:6]}"
     # "-t <session>:" (trailing colon) targets the SESSION; a bare name can resolve
     # to a window instead, and the probe then reads an empty pane.
-    tmux("new-window", "-d", "-t", f"{session}:", "-n", win)
+    created = tmux("new-window", "-d", "-t", f"{session}:", "-n", win,
+                   "-P", "-F", "#{window_id}")
+    target = created.stdout.strip()
+    if created.returncode or not re.fullmatch(r"@\d+", target):
+        return ""
     try:
-        tmux("send-keys", "-t", f"{session}:{win}", "-l", binary)
-        tmux("send-keys", "-t", f"{session}:{win}", "Enter")
+        tmux("send-keys", "-t", target, "-l", binary)
+        tmux("send-keys", "-t", target, "Enter")
         time.sleep(boot_wait)
         # A CLI that auto-updates exits on first run; re-invoke once.
-        pane = tmux("capture-pane", "-p", "-t", f"{session}:{win}").stdout
+        pane = tmux("capture-pane", "-p", "-t", target).stdout
         if "restart" in pane.lower() or "update ran successfully" in pane.lower():
-            tmux("send-keys", "-t", f"{session}:{win}", "-l", binary)
-            tmux("send-keys", "-t", f"{session}:{win}", "Enter")
+            if startup_blocked([line.lstrip() for line in pane.splitlines()]):
+                return ""
+            tmux("send-keys", "-t", target, "-l", binary)
+            tmux("send-keys", "-t", target, "Enter")
             time.sleep(boot_wait)
-        tmux("send-keys", "-t", f"{session}:{win}", "-l", command)
+            pane = tmux("capture-pane", "-p", "-t", target).stdout
+        if startup_state(pane) not in ("ready", "idle"):
+            return ""
+        tmux("send-keys", "-t", target, "-l", command)
         time.sleep(1)
-        tmux("send-keys", "-t", f"{session}:{win}", "Enter")
+        pane = tmux("capture-pane", "-p", "-t", target).stdout
+        lines = [line.strip() for line in pane.splitlines() if line.strip()]
+        # The slash completion menu can replace the footer while the command is editable.
+        composer = next((line for line in reversed(lines) if line.startswith(("❯", "›"))), "")
+        if startup_blocked(lines) or composer.lstrip("❯› ") != command:
+            return ""
+        tmux("send-keys", "-t", target, "Enter")
         time.sleep(read_wait)
         # Read scrollback, not just the visible screen: Claude's /usage renders
         # the limit rows ABOVE a long "what's contributing" section, so a plain
         # capture-pane can miss them and incorrectly report "did not render".
-        return tmux("capture-pane", "-p", "-S", "-300", "-t", f"{session}:{win}").stdout
+        return tmux("capture-pane", "-p", "-S", "-300", "-t", target).stdout
     finally:
-        tmux("kill-window", "-t", f"{session}:{win}")
+        tmux("kill-window", "-t", target)
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -95,9 +115,7 @@ def main() -> int:
         key = "codex" if home.endswith("/.codex") else "codex-" + os.path.basename(home).replace(".codex-", "")
         left[key] = _pct_left(rows, "codex")
 
-    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    with open(CACHE, "w", encoding="utf-8") as fh:
-        json.dump({"checked_at": time.time(), "weekly_pct_left": left}, fh)
+    atomic_write(CACHE, json.dumps({"checked_at": time.time(), "weekly_pct_left": left}))
     print(f"\nweekly % left: {left}   (cached for agentmail-launch at {CACHE})")
     print("\nSpend the one with headroom. Claude and Codex are SEPARATE budgets;")
     print("burning one while the other idles is the waste this tool exists to stop.")

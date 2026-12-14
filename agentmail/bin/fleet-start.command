@@ -6,10 +6,15 @@ set -eu
 IAC_ROOT="${IAC_ROOT:-${0:A:h:h:h}}"
 [[ ! -f "$IAC_ROOT/.iac-local.env" ]] || source "$IAC_ROOT/.iac-local.env"
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-  print 'Usage: fleet-start.command <seat> [seat ...]'
+  print 'Usage: fleet-start.command [--refresh-usage] <seat> [seat ...]'
   print 'Settings: IAC_ROOT, AGENTMAIL_DIR, IAC_GRID_SESSION (default fleet), IAC_GRID_WINDOW (default seats).'
   print 'Launches with normal runtime permissions; preserves existing sessions and panes.'
   exit 0
+fi
+LAUNCH_ARGS=()
+if [[ "${1:-}" == --refresh-usage ]]; then
+  LAUNCH_ARGS+=(--refresh-usage)
+  shift
 fi
 if (( $# == 0 )); then
   print -u2 'Pass the approved roster seat IDs explicitly; see fleet-start.command --help.'
@@ -37,7 +42,6 @@ try:
 except (OSError, KeyError, ValueError) as exc:
     sys.exit(f"fleet-start: {exc}")
 PYPLAN
-LAUNCH_ARGS=()
 for SEAT in "$@"; do LAUNCH_ARGS+=(--seat "$SEAT"); done
 # Launcher preflight verifies local ownership, homes, runtime safeguards and grid placement.
 exec "$IAC_ROOT/agentmail/bin/agentmail-launch" -d "$MAIL_ROOT" "${LAUNCH_ARGS[@]}" --terminal tmux --apply

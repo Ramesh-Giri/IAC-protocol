@@ -1,0 +1,12 @@
+⏺ Ran 7 shell commands
+
+✻ Worked for 2m 18s
+
+● cache 2.8k read
+
+──────────────────────────────────────────── conversation ─
+❯
+────────────────────────────────────────────────────────────
+  ✓ human-gate · human-gate · 2.8k read
+  ✓ flightdeck
+  ⏵⏵ auto mode on (shift+tab to cycle)

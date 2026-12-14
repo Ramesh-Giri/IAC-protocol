@@ -1,0 +1,12 @@
+⏺ Fetch(https://example.org)
+  ⎿  Received response
+
+· Working… (5s · thinking)
+● cache 1.6k read
+
+──────────────────────────────────────────── conversation ─
+❯
+────────────────────────────────────────────────────────────
+  ✓ human-gate · human-gate · 1.6k read
+  ✓ flightdeck
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt

@@ -242,7 +242,7 @@ class FleetEvents(unittest.TestCase):
         with patch.dict(main.__globals__, build_command=lambda *a: "fixture command",
                         spawn=lambda *a, **kw: (success, "fixture failure"),
                         guard_report=lambda *a: {}, _guard_summary_line=lambda *a: "fixture",
-                        _launch_gate_problems=lambda *a: [], _log_launch_decision=lambda *a: None), \
+                        _launch_gate_problems=lambda *a, **kw: [], _log_launch_decision=lambda *a: None), \
                 patch.dict(os.environ, self.env, clear=True), redirect_stdout(output), redirect_stderr(errors):
             code = main(["-d", str(self.root), "--seat", "worker", "--terminal", "tmux"] + ([] if dry else ["--apply"]))
         return code, output.getvalue(), errors.getvalue()
