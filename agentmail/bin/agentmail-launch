@@ -32,7 +32,7 @@ WHAT IT GUARANTEES
 
     build_command assembles argv; spawn creates the window, then checks tmux
     startup through fresh captures before each key. Unknown screens receive no
-    keys; only the existing exact launch-cwd folder dialog can be confirmed.
+    keys. Folder trust and hooks review always require human action.
     Uses stdlib, iac, model_guard and bounded phase-4 Laya advice; fleet
     wrappers consume its launch result, which proves window creation, not task
     readiness. Laya evidence is logged beside the roster model and never changes
@@ -249,7 +249,7 @@ def find_mail_root(start: str) -> str | None:
         d = parent
 
 
-def _resend_boot_if_idle(pane: str, prompt: str, wait: int = 12) -> bool:
+def _resend_boot_if_idle(pane: str, prompt: str, wait: int = 12, *, mail_read=None) -> bool:
     """Submit the boot prompt if the freshly-launched pane is sitting idle.
 
     An agent CLI handed its instruction as argv does not always execute it; the
@@ -260,53 +260,48 @@ def _resend_boot_if_idle(pane: str, prompt: str, wait: int = 12) -> bool:
     Use the same capture and trust guards for literal text and subsequent keys.
     """
     try:
-        return _submit_until_working(pane, boot_prompt=prompt, capture_tries=wait)
+        return _submit_until_working(pane, boot_prompt=prompt, capture_tries=wait, mail_read=mail_read)
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-# Exact cwd supplied to spawn, keyed by the stable tmux pane id.
-_LAUNCH_CWDS: dict[str, str] = {}
+def _mail_read_check(maildir: Path):
+    """Observe only messages seen in new/ that subsequently move to cur/."""
+    waiting = set()
+
+    def read():
+        for path in (maildir / "new").glob("*.md"):
+            if path.is_file() and not (maildir / "cur" / path.name).exists():
+                waiting.add(path)
+        return any(not path.exists() and (maildir / "cur" / path.name).is_file()
+                   for path in waiting)
+
+    read()  # Snapshot before tmux starts the CLI, which may read mail immediately.
+    return read
 
 
-_CODEX_FOLDER_ACCESS_TEXT = (
-    "Trust this folder? Codex can read, edit, and run files here, "
-    "subject to your permission settings."
+# A complete 0.177 composer is sufficient evidence on its own. Never paste
+# another copy of the argv prompt into a seat that may already have finished.
+_CODEX_MODEL = (r"GPT-\d+(?:\.\d+)*(?:-[A-Za-z0-9]+)* (?:low|medium|high|xhigh|max)(?: fast)? · "
+                r"(?:~|/)[^·]*(?: · (?P<title>.+))?")
+_CODEX_WARNINGS = r"(?:\s+⚠ [1-9]\d* warnings? · f2 to view)?"
+_STARTUP_BLOCKER = re.compile(
+    r"folder access|trust\s+this\s+folder|trust and continue|trust all|"
+    r"hooks?\s+(?:need|pending|review|require)|review hooks|hooks?.*review required|"
+    r"sign in (?:to|with)|not logged in|login (?:failed|required|error)|failed to log in|codex login|"
+    r"authentication (?:failed|required|error)|unauthorized|"
+    r"panicked at|segmentation fault|fatal error|codex (?:crashed|exited)|agentmail-run:|^error:|^panic:",
+    re.IGNORECASE | re.MULTILINE,
 )
-
-
-def _startup_folder_kind(pane: str, cwd: str | None) -> str | None:
-    # Preserve every path byte, including leading/trailing whitespace.
-    lines = [line for line in pane.splitlines() if line.strip()]
-    if not cwd:
-        return None
-    if (len(lines) in (3, 5) and lines[0].lower() == "trust this folder?"
-            and lines[-1].lower() == "trust and continue" and lines[1] == cwd
-            and (len(lines) == 3 or (lines[2].lower() == "repository root:" and lines[3] == cwd))):
-        return "legacy"
-    # Current Codex Folder access screen. Require the complete visible prompt,
-    # exact registered home, and the first choice still selected; partial or
-    # wrapped captures are deliberately left for a human to inspect.
-    if (len(lines) == 6 and lines[0] == "Folder access" and lines[1] == cwd
-            and lines[2] == _CODEX_FOLDER_ACCESS_TEXT
-            and lines[3] == "> 1. Trust and continue"
-            and lines[4] == "  2. Back to Agent Command Center"
-            and lines[5] == "enter continue - esc back"):
-        return "codex"
-    return None
-
-
-def _startup_folder_matches(pane: str, cwd: str | None) -> bool:
-    return _startup_folder_kind(pane, cwd) is not None
 
 
 # Known idle suffixes only; a glyph by itself never proves input readiness.
 _IDLE_SCREENS = {
     "claude-code": (r"─{3,}", r"❯(?: (?P<text>.*))?", r"─{3,}", r"\? for shortcuts"),
     "codex-cli": (r"›(?: (?P<text>.*))?", r"\? for shortcuts"),
-    "codex-modern": (r"› (?P<text>.+)",
-                     r"GPT-\d+(?:\.\d+)*(?:-[A-Za-z0-9]+)* (?:low|medium|high|xhigh|max)(?: fast)? · (?:~|/).+ · .+",
-                     r"\? for shortcuts(?:\s+⚠ [1-9]\d* warnings? · f2 to view)?"),
+    "codex-agents": (r"›(?: (?P<text>.*))?", _CODEX_MODEL,
+                     r"← for agents(?: · \? for shortcuts)?" + _CODEX_WARNINGS),
+    "codex-modern": (r"› (?P<text>.+)", _CODEX_MODEL, r"\? for shortcuts" + _CODEX_WARNINGS),
 }
 _STARTUP_TIPS = {
     "└ Tip: Press ⌃t to open the full transcript.",
@@ -329,6 +324,8 @@ def _startup_state(pane: str, prompt: str | None = None) -> str:
     lines = [line.lstrip() for line in pane.splitlines() if line.strip()]
     if not lines:
         return "unknown"
+    if _STARTUP_BLOCKER.search("\n".join(line for line in lines if not line.startswith("GPT-"))):
+        return "blocked"
     if activity := _startup_activity(lines[-1]):
         return activity
     for runtime, patterns in _IDLE_SCREENS.items():
@@ -344,11 +341,15 @@ def _startup_state(pane: str, prompt: str | None = None) -> str:
                 activity = _startup_activity(above[index])
                 if activity and all(line in _STARTUP_TIPS for line in above[index + 1:]):
                     return activity
+            text = next(match.groupdict()["text"] for match in matches if "text" in match.groupdict())
+            # Old titled layouts without the agents hint retain guarded boot resubmission.
+            if runtime == "codex-agents" or (runtime == "codex-modern" and not matches[1]["title"]):
+                if not text or text == "Ask Codex to do anything":
+                    return "ready"
             # Only a complete turn-ending marker separates prior transcript from idle.
             if above and not re.fullmatch(r"Worked for \d+[hms](?: \d+[hms])*(?: • \d{1,2}:\d{2})?",
                                           above[-1].strip()):
                 return "unknown"
-            text = next(match.groupdict()["text"] for match in matches if "text" in match.groupdict())
             if prompt is not None and text == prompt:
                 return "pending"
             if not text or (runtime == "codex-modern" and text == "Ask Codex to do anything"):
@@ -362,8 +363,9 @@ def _startup_idle_matches(pane: str, prompt: str | None = None) -> bool:
 
 
 def _submit_until_working(pane: str, tries: int = 4, *,
-                          boot_prompt: str | None = None, capture_tries: int = 16) -> bool:
-    """Press Enter until the pane shows the agent working.
+                          boot_prompt: str | None = None, capture_tries: int = 16,
+                          mail_read=None) -> bool:
+    """Verify startup, retrying submission only on a recognized composer.
 
     A long typed prompt arrives as a bracketed paste; Codex can swallow the
     first Enter (still booting, or treating it as part of the paste), leaving
@@ -374,40 +376,37 @@ def _submit_until_working(pane: str, tries: int = 4, *,
     Unknown screens get no keys; Compacting gets bounded recaptures.
     """
     import time
-    folder_selected = False
     pending_prompt = boot_prompt
     target = pane
     for _ in range(tries):
         time.sleep(2)
         submitted = False
         # One guard for every capture, before and after submitting the prompt.
-        for _ in range(capture_tries):
+        for attempt in range(capture_tries):
             try:
                 capture = subprocess.run(["tmux", "capture-pane", "-p", "-t", target],
                                          capture_output=True, text=True, timeout=10)
                 screen = capture.stdout if capture.returncode == 0 else ""
             except (OSError, subprocess.SubprocessError):
                 screen = ""
-            if not screen or not screen.strip():
-                folder_selected = False
+            state = _startup_state(screen, pending_prompt)
+            if state == "blocked":
+                print(f"WARNING: {target}: startup blocked; no keys sent", file=sys.stderr)
+                return False
+            if state in ("working", "ready") or (mail_read and mail_read()):
+                # A retained dead pane can still have a convincing last frame.
+                if mail_read:
+                    live = _tmux(["display-message", "-p", "-t", target, "#{pane_dead}"], check=False)
+                    return live.returncode == 0 and live.stdout.strip() == "0"
+                return True
+            if not screen.strip():
                 time.sleep(1)
                 continue  # Unknown readiness must never result in a key press.
-            folder_kind = _startup_folder_kind(screen, _LAUNCH_CWDS.get(target))
-            state = _startup_state(screen, pending_prompt)
-            if not folder_kind:
-                folder_selected = False
-            if folder_kind == "codex":
-                if not folder_selected:
-                    subprocess.run(["tmux", "send-keys", "-t", target, "Enter"], timeout=10)
-                    folder_selected = True
-            elif folder_kind == "legacy":
-                # Select and confirm on separate successful captures, guarding both keys.
-                action = "Enter" if folder_selected else "Home"
-                subprocess.run(["tmux", "send-keys", "-t", target, action], timeout=10)
-                folder_selected = action == "Home"
-            elif state == "working":
-                return True
-            elif state == "compacting":
+            if state == "unknown" and mail_read and attempt + 1 < capture_tries:
+                # A new layout may still be a working seat. Observe without input.
+                time.sleep(1)
+                continue
+            if state == "compacting":
                 pass
             elif state == "unknown" or (state == "idle" and boot_prompt is None and pending_prompt is not None):
                 tail = screen.rstrip().splitlines()[-3:]
@@ -435,6 +434,10 @@ def _self_check_startup_trust() -> None:
     from unittest.mock import patch
 
     cwd = "/tmp/launchtrust-fixture"
+    _CODEX_FOLDER_ACCESS_TEXT = (
+        "Trust this folder? Codex can read, edit, and run files here, "
+        "subject to your permission settings."
+    )
     folder = lambda path: f"Trust this folder?\n{path}\nTrust and continue"
     codex_folder = lambda path: ("Folder access\n" + path + "\n" + _CODEX_FOLDER_ACCESS_TEXT
                                  + "\n> 1. Trust and continue\n  2. Back to Agent Command Center"
@@ -480,10 +483,11 @@ def _self_check_startup_trust() -> None:
     ]
     claude = "────────\n❯\n────────\n  ? for shortcuts\n"
     codex = "› \n\n  ? for shortcuts\n"
-    assert not _startup_folder_matches(folder(cwd), None)
+    rejected.extend([folder(cwd), codex_folder(cwd),
+                     f"Trust this folder?\n{cwd}\nRepository root:\n{cwd}\nTrust and continue"])
     assert not _startup_idle_matches("normal idle prompt")
 
-    def check(captures, expected_keys, expected_result, warning_count, entry="submit", launch_cwd=cwd):
+    def check(captures, expected_keys, expected_result, warning_count, entry="submit"):
         index, keys, last_key_capture = 0, [], 0
         fresh = False
         def run(args, **kwargs):
@@ -514,15 +518,14 @@ def _self_check_startup_trust() -> None:
                 return subprocess.CompletedProcess(args, 0, stdout=capture)
             if "send-keys" in args:
                 assert fresh and index > last_key_capture, (captures, args, index)
-                assert args[4:] in (["-l", "boot prompt"], ["Home"], ["Enter"]), args
+                assert args[4:] in (["-l", "boot prompt"], ["Enter"]), args
                 last_key_capture = index
                 keys.append(args[-1])
             else:
                 assert args[1:2] in (["new-window"], ["new-session"]), args
                 return subprocess.CompletedProcess(args, 0, stdout="%fixture\n")
             return subprocess.CompletedProcess(args, 0)
-        with patch.dict(_LAUNCH_CWDS, {"fixture": launch_cwd}, clear=True), \
-                patch.object(subprocess, "run", side_effect=run), patch("time.sleep"), \
+        with patch.object(subprocess, "run", side_effect=run), patch("time.sleep"), \
                 contextlib.redirect_stderr(io.StringIO()) as warnings:
             if entry == "spawn":
                 launched = spawn("tmux", "fixture", "cli 'boot prompt'")
@@ -614,23 +617,6 @@ def _self_check_startup_trust() -> None:
                 captures_per_try = 12 if entry == "spawn" else 16
                 check([idle] + [pending] * captures_per_try + [working],
                       ["boot prompt", "Enter", "Enter"], True, 0, entry)
-                check([folder(cwd), folder(cwd), idle, pending, working],
-                      ["Home", "Enter", "boot prompt", "Enter"], True, 0, entry)
-        trust_fixtures = (
-            (folder(cwd), ["Home", "Enter"]),
-            (f"Trust this folder?\n{cwd}\nRepository root:\n{cwd}\nTrust and continue", ["Home", "Enter"]),
-            (codex_folder(cwd), ["Enter"]),
-        )
-        for pane, accepted_keys in trust_fixtures:
-            check([pane, pane, working], accepted_keys, True, 0, entry)
-            check([pane, count_only], accepted_keys[:1], False, 1, entry)
-            check([pane, failed], accepted_keys[:1], False, 1, entry)
-            check([pane, subprocess.CompletedProcess([], 1, stdout=pane)], accepted_keys[:1], False, 1, entry)
-            wrong_path = codex_folder(cwd + "-other") if "Folder access" in pane else folder(cwd + "-other")
-            check([pane, wrong_path], accepted_keys[:1], False, 1, entry)
-            repeated = accepted_keys if accepted_keys[0] == "Home" else accepted_keys[:1]
-            check([pane, failed, pane, pane, working], accepted_keys[:1] + repeated, True, 0, entry)
-            check([pane], [], False, 1, entry, launch_cwd=None)
         check([codex] + [""] * 14 + [count_only],
               ["Enter"] if entry == "submit" else ["boot prompt"], False, 1, entry)
         for status in (working, compacting):
@@ -964,7 +950,8 @@ def _regrid_live_seats() -> int:
     return moved
 
 
-def spawn(kind: str, title: str, command: str, session: str | None = None) -> tuple[bool, str]:
+def spawn(kind: str, title: str, command: str, session: str | None = None, *,
+          mail_root: str | None = None) -> tuple[bool, str]:
     if kind == "terminal":
         script = (f'tell application "Terminal"\n'
                   f'  activate\n'
@@ -981,6 +968,7 @@ def spawn(kind: str, title: str, command: str, session: str | None = None) -> tu
                   f'end tell')
     elif kind == "tmux":
         try:
+            mail_read = _mail_read_check(Path(mail_root) / title) if mail_root else None
             grid_session, grid_window = _grid_session(), _grid_window()
             has = _tmux(["has-session", "-t", f"={grid_session}"], check=False)
             if has.returncode:
@@ -999,11 +987,6 @@ def spawn(kind: str, title: str, command: str, session: str | None = None) -> tu
             _tmux(["set-option", "-p", "-t", pane_id, "@seat", title])
             _configure_grid(grid_session, grid_window)
             target = pane_id
-            command_parts = shlex.split(command)
-            if len(command_parts) > 1 and command_parts[0] == "cd":
-                _LAUNCH_CWDS[target] = command_parts[1]
-            elif title in _LAUNCH_CWDS:
-                _LAUNCH_CWDS[target] = _LAUNCH_CWDS[title]
             # The boot prompt is passed as argv to the agent CLI, but it does not
             # reliably auto-submit -- the seat then sits at an empty prompt and
             # reads as "stuck" to whoever is watching, when in truth nothing was
@@ -1019,7 +1002,7 @@ def spawn(kind: str, title: str, command: str, session: str | None = None) -> tu
                 boot = shlex.split(command)[-1]
             except Exception:
                 boot = ""
-            startup_ok = _resend_boot_if_idle(target, boot) if boot else False
+            startup_ok = _resend_boot_if_idle(target, boot, mail_read=mail_read) if boot else False
             _ensure_grid_client(grid_session, grid_window, detect_terminal())
             if not startup_ok:
                 return False, f"pane {pane_id}: startup did not reach a verified working state"
@@ -1171,13 +1154,13 @@ def main(argv=None) -> int:
             print(f"resume startup failed for {sid}: {detail}", file=sys.stderr)
             return 1
         pane_id, _ = found
-        _LAUNCH_CWDS[pane_id] = meta["home"]
         if not args.apply:
             print(f"startup resume plan: seat={sid} pane={pane_id} home={meta['home']}")
             print("dry run — re-run with --apply --resume-startup to inspect and answer a recognized screen.")
             return 0
         prompt = shlex.split(build_command(meta, mail_root))[-1]
-        if not _resend_boot_if_idle(pane_id, prompt, wait=16):
+        if not _resend_boot_if_idle(pane_id, prompt, wait=16,
+                                    mail_read=_mail_read_check(Path(mail_root) / sid)):
             detail = f"pane {pane_id}: startup did not reach a verified working state"
             _mail_startup_failure(mail_root, meta, detail)
             print(f"resume startup failed for {sid}: {detail}", file=sys.stderr)
@@ -1300,7 +1283,7 @@ def main(argv=None) -> int:
         launch_seat = {**seat, "_effective_model": selected_model}
         # tmux startup checks are keyed by the pane id returned from spawn.
         good, detail = spawn(kind, seat["id"], build_command(launch_seat, mail_root),
-                             session=seat.get("project"))
+                             session=seat.get("project"), mail_root=mail_root)
         if not good:
             _mail_startup_failure(mail_root, seat, detail, advisory)
         elif advisory:
