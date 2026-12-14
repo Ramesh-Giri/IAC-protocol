@@ -640,3 +640,18 @@ One refusal stops the whole launch selection, and `--resume-startup` does not re
 `IAC_STOP_HOOK_ENABLED`: a Claude child seat is launched with a Stop hook (`mail-stop-hook`) that blocks ending a turn, once, while no `mail-watch` holds that seat's watch lock.
 Only the toolkit's `mail-watch` counts as armed (rule 20); Codex and custom runtimes are not covered.
 The hook fails open on any mailbox error and is not a substitute for `fleet-guard`.
+
+## 72. A user interface is not done until the review skills have run
+
+No website, web app or mobile UI is reported done, shown to the owner as finished, or merged as final until the review skills have actually been invoked on the real result and every finding is fixed or recorded with a reason: unslop, design-authenticity-audit, hallmark with its checks, ui-ux-pro-max, website-compliance-audit and security-privacy-baseline (flutter-a11y-audit for Flutter).
+Evidence is before-and-after screenshots per section at phone and desktop widths plus a REVIEW.md naming each skill, its findings and the change made.
+Never ship placeholder, dummy or mockup-copied data: no sample phone numbers, emails, prices, statistics, testimonials or client claims. Unknown values stay empty and are hidden until the owner or client confirms them.
+A build is always a real maintainable project for the chosen stack, never static HTML alone, unless the owner asks for a static mock.
+
+## 73. Handle operational snags without the owner
+
+Workers run one short shell command per tool call and never chain long command lines, so permission parsers do not stall them.
+When a worker stalls on a permission prompt the lead declines it and re-briefs the worker; the lead never approves another agent's prompt and never asks the owner to press keys.
+The lead resolves relaunches, retries, stale usage readings, cleanup and its own mistakes itself and reports outcomes.
+Only Layer-3 items, genuine product or design decisions and permissions only the owner can grant go to the owner, batched in one short message.
+A bridge, launcher or remote-control feature is deployed only after a live smoke on the real host passes (offline tests are not enough).
