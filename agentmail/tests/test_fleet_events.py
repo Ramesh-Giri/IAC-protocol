@@ -234,9 +234,8 @@ class FleetEvents(unittest.TestCase):
 
     def launch(self, success=True, dry=False):
         main = runpy.run_path(str(BASE / "bin/agentmail-launch"))["main"]
-        self.data["agents"] = {"worker": {"role": "child", "home": str(self.root), "runtime": "fixture",
-                                           "model": "fixture-model", "effort": "high", "task_id": "task-1",
-                                           "codex_home": "/fixture/codex"}}
+        self.data["agents"]["worker"].update(home=str(self.root), runtime="fixture", model="fixture-model",
+                                             effort="high", codex_home="/fixture/codex")
         self.save()
         output, errors = io.StringIO(), io.StringIO()
         with patch.dict(main.__globals__, build_command=lambda *a: "fixture command",
@@ -290,6 +289,102 @@ class FleetEvents(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 message = Path(result.stdout.strip().removeprefix("delivered: "))
                 self.assertEqual(iac.headers(message.read_text()).get("task_id"), expected)
+
+    def task_mail(self, kind, sender, body):
+        result = self.cli("mail-send", "--type", kind, "--from", sender, "--to", "worker",
+                          "--task-id", "task-1", "--subject", "fixture", "--no-reply", "-m", body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = Path(result.stdout.strip().removeprefix("delivered: "))
+        return iac.headers(path.read_text())
+
+    def task_command(self, actor, action, *args):
+        env = dict(self.env)
+        if actor:
+            env["AGENTMAIL_SEAT"] = actor
+        return subprocess.run([sys.executable, str(BASE / "bin/seat-task"), "-d", str(self.root),
+                               action, "task-1", *args],
+                              env=env, capture_output=True, text=True, timeout=10)
+
+    def test_launch_records_original_owner_even_with_later_dispatch(self):
+        first = self.task_mail("task", "parent", "Start work.")
+        self.assertEqual(first["owner"], "parent")
+        self.assertEqual(self.cli("mail-read", "worker").returncode, 0)
+        later = self.task_mail("task", "reviewer", "Replace this assignment.")
+        self.assertEqual(later["owner"], "parent")
+        self.assertEqual(self.launch(dry=True)[0], 0)
+        self.assertNotIn("owner", iac.roster(self.root)["agents"]["worker"])
+        self.assertEqual(self.launch()[0], 0)
+        self.assertEqual(iac.roster(self.root)["agents"]["worker"]["owner"], "parent")
+
+    def test_nonowner_hold_is_routed_and_worker_keeps_authorized_instruction(self):
+        self.task_mail("task", "parent", "Proceed with the assigned work.")
+        hold = self.task_mail("task", "reviewer", "Pause immediately.")
+        self.assertIn("advice for the owner", self.cli("mail-check", "worker").stdout)
+        self.assertFalse(list((self.root / "parent" / "new").glob("*.md")))
+        result = self.cli("mail-read", "worker")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Proceed with the assigned work.", result.stdout)
+        self.assertIn("task owner parent — advice for the owner — routed to owner", result.stdout)
+        self.assertNotIn("Pause immediately.", result.stdout)
+        message, = (self.root / "parent" / "new").glob("*.md")
+        forwarded = message.read_text()
+        self.assertEqual(iac.headers(forwarded)["in_reply_to"], hold["id"])
+        self.assertIn("Pause immediately.", forwarded)
+        self.assertFalse((self.root / "events.jsonl").exists())
+
+    def test_reassign_moves_control_with_one_audit_line_and_one_mail(self):
+        self.task_mail("task", "parent", "Proceed.")
+        self.assertEqual(self.cli("mail-read", "worker").returncode, 0)
+        result = self.task_command("parent", "reassign", "--to", "reviewer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        worker = iac.roster(self.root)["agents"]["worker"]
+        self.assertEqual(worker["owner"], "reviewer")
+        event, = self.events()
+        self.assertEqual((event["event_type"], event["actor"], event["previous_owner"], event["owner"]),
+                         ("reassigned", "parent", "parent", "reviewer"))
+        message, = (self.root / "worker" / "new").glob("*.md")
+        self.assertEqual(iac.headers(message.read_text())["id"], event["event_id"])
+        result = self.cli("mail-read", "worker")
+        self.assertIn("task owner reviewer", result.stdout)
+        self.assertIn("Take task instructions for task-1 from reviewer.", result.stdout)
+        self.assertNotEqual(self.task_command("parent", "stop").returncode, 0)
+        self.assertEqual(self.task_command("reviewer", "stop").returncode, 0)
+        self.assertIn("Stop work on task task-1.", self.cli("mail-read", "worker").stdout)
+
+    def test_nonowner_control_is_refused_and_operator_override_is_explicit(self):
+        self.task_mail("task", "parent", "Proceed.")
+        original = (self.root / "roster.json").read_bytes()
+        for actor, flags in (("reviewer", ()), ("reviewer", ("--operator",)), (None, ())):
+            result = self.task_command(actor, "stop", *flags)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "events.jsonl").exists())
+        self.assertEqual((self.root / "roster.json").read_bytes(), original)
+        self.assertEqual(self.task_command(None, "stop", "--operator").returncode, 0)
+        self.assertEqual(self.events()[0]["actor"], "operator")
+        self.assertEqual(self.task_command("parent", "resume").returncode, 0)
+        result = self.cli("mail-read", "worker")
+        self.assertIn("Resume work on task task-1.", result.stdout)
+        self.assertNotIn("Stop work on task task-1.", result.stdout)
+
+    def test_tracked_close_follows_reassigned_owner(self):
+        self.task_mail("task", "parent", "Proceed.")
+        self.assertEqual(self.task_command("parent", "reassign", "--to", "reviewer").returncode, 0)
+        self.assertNotEqual(self.close_cli(fe.Outcome.NOT_INTEGRATED, "--actor", "parent").returncode, 0)
+        self.assertEqual(self.close_cli(fe.Outcome.NOT_INTEGRATED, "--actor", "reviewer").returncode, 0)
+
+    def test_reassign_can_retry_after_roster_write_failure(self):
+        self.task_mail("task", "parent", "Proceed.")
+        self.assertEqual(self.cli("mail-read", "worker").returncode, 0)
+        before = (self.root / "roster.json").read_bytes()
+        with patch.dict(os.environ, {"AGENTMAIL_SEAT": "parent"}), \
+                patch.object(fe, "save_roster", side_effect=OSError("fixture roster write failure")):
+            with self.assertRaisesRegex(OSError, "fixture roster write failure"):
+                fe.control_task(self.root, "reassign", "task-1", to="reviewer")
+        self.assertFalse(self.events())
+        self.assertEqual((self.root / "roster.json").read_bytes(), before)
+        self.assertFalse(list((self.root / "worker" / "new").glob("*.md")))
+        self.assertEqual(self.task_command("parent", "reassign", "--to", "reviewer").returncode, 0)
+        self.assertEqual(len(self.events()), 1)
 
     def test_mail_legacy_and_multiple_task_entries_remain_valid(self):
         for value, expected in ((None, None), (["one", "two"], None), (["one"], "one")):

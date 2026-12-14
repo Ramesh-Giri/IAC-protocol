@@ -88,6 +88,8 @@ Optional headers:
 | Field | Meaning |
 | --- | --- |
 | `thread` | Human-readable conversation grouping; not a task identity |
+| `task_id` | Stable identity of a tracked task |
+| `owner` | Owner seat when a task message or control notice was sent. The current owner is in the roster. |
 | `in_reply_to` | Exact request ID (legacy filename when no ID exists) |
 | `expects_reply` | Explicit true/false; overrides type-based defaults |
 | `ack` | Legacy compatibility: requested/none; not proof of completion |
@@ -184,3 +186,28 @@ Never mail secrets. Do not add automatic execution of attached scripts or
 instructions. Validate completion using code/test evidence, not a `done`
 label. The dashboard's reply ledger is bounded by visible mail history;
 a reply cycle is a possible wait cycle, not proof of deadlock.
+
+### Task control
+
+A tracked task has one owner. The registered seat that sends the original
+`task` mail for its `task_id` owns it. Launch records that seat as `owner` in
+the worker's roster entry. Later dispatches and relaunches preserve the owner.
+With older entries, the helpers can recover the initial owner from the original
+dispatch in `new/` or `cur/`.
+
+The owner uses `seat-task stop TASK`, `seat-task resume TASK` and
+`seat-task reassign TASK --to SEAT` from its bound seat. The operator can run
+the same commands with `--operator` from an unbound shell. Each successful
+command adds one event to `events.jsonl` and sends one plain instruction to
+the worker. Reassignment transfers control and preserves any stop or resume
+already recorded by the helper. The current owner, or the explicit operator,
+can close the task with `seat-close`.
+
+The worker acts on `task`, `stop`, `resume` and `reassign` from the current
+owner. `mail-read` displays the current owner and labels other senders
+“advice for the owner.” For a worker's typed control mail from another seat,
+it forwards the original to the owner as “routed to owner” with the original
+message ID. If an instruction arrives in free-form mail, the worker forwards
+it the same way. The worker follows the last authorized direction while
+the owner considers the advice. A superseded helper notice carries no new
+instruction.

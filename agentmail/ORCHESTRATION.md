@@ -113,6 +113,18 @@ A `task` message MUST contain: objective, acceptance criteria the child can
 self-check, boundaries (what NOT to touch), and where to report. Underspec'd
 tasks come back as `question` — that's the protocol working, not overhead.
 
+The original dispatcher owns the tracked task. The worker checks the
+current roster owner shown by `mail-read` and follows only that seat's
+`task`, `stop`, `resume` and `reassign` instructions. Other seats send
+their advice to the owner. If a worker receives that advice as an instruction,
+it keeps working under the last authorized direction and forwards the
+instruction with subject “routed to owner” and `--in-reply-to` set to the
+incoming ID. For typed controls, `mail-read` handles the forward.
+
+Use `seat-task reassign TASK --to SEAT` to hand over control. The receiving
+seat then owns task directions and closeout. The operator uses
+`--operator` from an unbound shell to intervene. See [SPEC.md](SPEC.md#task-control).
+
 Reviewers independently check frozen patches; the parent decides clearance and a host-capable integrator performs the cleared Git/test/map/ledger work.
 Sandboxed authors may deliver uncommitted patches; a role or directory grant is not proof of Git-write capability.
 Batch reviewed merges into one combined local validation and one push, then check completed required CI jobs on that exact SHA.

@@ -17,6 +17,11 @@ Separate observed facts from recommendations and assumptions.
 Project, affected product/technical domain, existing decision/delegation,
 compatibility constraints, and anything explicitly out of scope.
 
+For an active task, send proposed changes in direction to its roster owner.
+Transfer control with the owner's `seat-task reassign TASK --to SEAT` command.
+If an instruction reaches the worker from another seat, forward it to the owner
+as “routed to owner” and follow the last authorized direction.
+
 ## Useful response
 
 What answer, decision, or verification would let the next person proceed?

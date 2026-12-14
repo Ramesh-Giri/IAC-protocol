@@ -8,7 +8,8 @@ import re
 import subprocess
 import uuid
 
-from iac import atomic_write, line, lock, roster, valid_id
+from iac import (deliver_locked, inbox, line, lock, roster, save_roster,
+                 single_task_id, task_owner, task_worker, valid_id)
 
 
 class EventType(str, Enum):
@@ -26,6 +27,9 @@ class EventType(str, Enum):
     SUPERSEDED = "superseded"
     ABANDONED = "abandoned"
     CLOSED = "closed"
+    STOPPED = "stopped"
+    RESUMED = "resumed"
+    REASSIGNED = "reassigned"
 
 
 class Outcome(str, Enum):
@@ -56,13 +60,6 @@ def text_value(value):
     return value
 
 
-def single_task_id(entry):
-    value = entry.get("task_id")
-    if isinstance(value, list):
-        value = value[0] if len(value) == 1 else None
-    return value if isinstance(value, str) and value.strip() else None
-
-
 def commit_sha(value, repo=None):
     if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", value):
         raise ValueError("commit must be a full SHA (40 or 64 hex characters)")
@@ -84,7 +81,7 @@ def make_event(event_type, task_id, seat_id, actor, **fields):
              "seat_id": valid_id(seat_id), "actor": text_value(actor)}
     allowed = {"repo", "commit", "branch", "verdict", "review_round", "related_commit",
                "replaced_by", "reason", "outcome", "runtime", "model", "effort",
-               "codex_home", "rules_revision", "commits"}
+               "codex_home", "rules_revision", "commits", "previous_owner", "owner"}
     if set(fields) - allowed:
         raise ValueError("unknown event fields: " + ", ".join(sorted(set(fields) - allowed)))
     for key, value in fields.items():
@@ -105,18 +102,26 @@ def make_event(event_type, task_id, seat_id, actor, **fields):
     return event
 
 
-def _append_locked(root, event):
-    """Caller holds events lock; O_APPEND never rewrites prior evidence."""
+def _append_locked(root, event, *, commit=None):
+    """Append under the events lock, rolling back this write if commit fails."""
     payload = (json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     fd = os.open(Path(root) / "events.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     try:
-        view = memoryview(payload)
-        while view:
-            written = os.write(fd, view)
-            if written == 0:
-                raise OSError("could not append event")
-            view = view[written:]
-        os.fsync(fd)
+        offset = os.lseek(fd, 0, os.SEEK_END)
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                if written == 0:
+                    raise OSError("could not append event")
+                view = view[written:]
+            os.fsync(fd)
+            if commit is not None:
+                commit()
+        except (OSError, ValueError):
+            os.ftruncate(fd, offset)
+            os.fsync(fd)
+            raise
     finally:
         os.close(fd)
 
@@ -128,7 +133,7 @@ def append_event(root, event_type, task_id, seat_id, actor, **fields):
     return event
 
 
-def close_seat(root, seat_id, outcome, reason, *, actor, task_id=None,
+def close_seat(root, seat_id, outcome, reason, *, actor, task_id=None, operator=False,
                repo=None, commits=(), replaced_by=None, **fields):
     valid_id(seat_id)
     outcome = Outcome(outcome)
@@ -155,6 +160,12 @@ def close_seat(root, seat_id, outcome, reason, *, actor, task_id=None,
         text_value(task_id)
         if assigned and task_id != assigned:
             raise ValueError("--task-id differs from the seat's assigned task")
+        owner = task_owner(root, data, seat_id, entry, task_id)
+        if owner and not operator and actor != owner:
+            raise ValueError(f"only task owner {owner} may close {task_id!r}")
+        actor = "operator" if operator else actor or data.get("roster_owner")
+        if not actor:
+            raise ValueError("provide --actor (or set AGENTMAIL_SEAT or roster_owner)")
         if replaced_by == task_id:
             raise ValueError("a task cannot supersede itself")
         evidence = dict(fields, outcome=outcome, reason=reason, commits=verified)
@@ -179,8 +190,83 @@ def close_seat(root, seat_id, outcome, reason, *, actor, task_id=None,
         # files, not a crash-atomic transaction; never report success on failure.
         with lock(root, "events", wait=10):
             _append_locked(root, event)
-            atomic_write(Path(root) / "roster.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            save_roster(root, data)
     return event
+
+
+def control_task(root, action, task_id, *, to=None, operator=False):
+    action_event = {"stop": EventType.STOPPED, "resume": EventType.RESUMED,
+                    "reassign": EventType.REASSIGNED}[action]
+    text_value(task_id)
+    if (action == "reassign") != (to is not None):
+        raise ValueError("--to is required for reassign and only applies to reassign")
+    actor = os.environ.get("AGENTMAIL_SEAT")
+    if operator and actor:
+        raise ValueError("--operator requires an unbound human shell")
+    with lock(root, "transport", wait=10), lock(root, "roster", wait=10):
+        data = roster(root)
+        worker, entry = task_worker(data, task_id)
+        if not worker:
+            raise ValueError(f"no active worker for task {task_id!r}")
+        owner = task_owner(root, data, worker, entry, task_id)
+        if not owner:
+            raise ValueError(f"task {task_id!r} has no owner")
+        if not operator and actor != owner:
+            raise ValueError(f"only task owner {owner} may {action} {task_id!r}")
+        next_owner = to if to is not None else owner
+        if to is not None:
+            inbox(root, to)
+            if to == owner:
+                raise ValueError(f"{to} already owns {task_id!r}")
+            if data["agents"][to].get("status") == SeatStatus.CLOSED:
+                raise ValueError(f"{to} is closed")
+        state = entry.get("task_state")
+        if action == "stop":
+            state = "stopped"
+            instruction = f"Stop work on task {task_id}."
+        elif action == "resume":
+            state = "running"
+            instruction = f"Resume work on task {task_id}."
+        else:
+            instruction = f"Take task instructions for {task_id} from {next_owner}."
+            if state == "stopped":
+                instruction += " Keep work stopped."
+            elif state == "running":
+                instruction += " Resume work if paused."
+        event = make_event(action_event, task_id, worker, "operator" if operator else actor,
+                           previous_owner=owner, owner=next_owner)
+        entry.update(owner=next_owner, task_control_id=event["event_id"])
+        if state is not None:
+            entry["task_state"] = state
+        # Holding transport keeps the instruction hidden from mail-read until
+        # the roster and audit are recorded. Its ID also identifies stale mail.
+        with lock(root, "events", wait=10):
+            notice = deliver_locked(root, next_owner, worker, f"{action} {task_id}", instruction,
+                                    kind=action, message_id=event["event_id"],
+                                    metadata={"task_id": task_id, "owner": next_owner,
+                                              "task_control": "true", "expects_reply": "false",
+                                              "ack": "none"})
+            try:
+                _append_locked(root, event, commit=lambda: save_roster(root, data))
+            except (OSError, ValueError):
+                notice.unlink()
+                raise
+    return event
+
+
+def task_main():
+    import argparse
+
+    p = argparse.ArgumentParser(prog="seat-task", allow_abbrev=False,
+                                description="Control a task from its current owner's bound seat.")
+    p.add_argument("-d", "--mail-root", default=os.environ.get("AGENTMAIL_DIR", ".agent-mail"))
+    p.add_argument("--operator", action="store_true", help="act as the human operator from an unbound shell")
+    p.add_argument("--to", help="registered seat receiving control on reassign")
+    p.add_argument("action", choices=("stop", "resume", "reassign"))
+    p.add_argument("task_id")
+    args = p.parse_args()
+    event = control_task(args.mail_root, args.action, args.task_id, to=args.to, operator=args.operator)
+    print("event_id: " + json.dumps(event["event_id"]))
 
 
 def cli_main(command):
@@ -215,24 +301,30 @@ def cli_main(command):
         p.add_argument("--commit")
     else:
         p.add_argument("seat_id")
+        p.add_argument("--operator", action="store_true")
         p.add_argument("--outcome", required=True, choices=[enum_value(Outcome, o) for o in Outcome])
         p.add_argument("--commit", action="append", default=[])
     args = p.parse_args()
     try:
-        actor = args.actor or roster(args.mail_root).get("roster_owner")
-        if not actor:
-            raise ValueError("provide --actor (or set AGENTMAIL_SEAT or roster_owner)")
+        actor = args.actor
         fields = {k: getattr(args, k) for k in ("branch", "verdict", "review_round", "related_commit", "replaced_by", "reason")
                   if getattr(args, k) is not None}
         if command == "fleet-event":
+            actor = actor or roster(args.mail_root).get("roster_owner")
+            if not actor:
+                raise ValueError("provide --actor (or set AGENTMAIL_SEAT or roster_owner)")
             if args.repo is not None:
                 fields["repo"] = str(args.repo.resolve())
             if args.commit is not None:
                 fields["commit"] = args.commit
             event = append_event(args.mail_root, args.event_type, args.task_id, args.seat_id, actor, **fields)
         else:
+            bound = os.environ.get("AGENTMAIL_SEAT")
+            if bound and (args.operator or actor != bound):
+                raise ValueError(f"close must use the bound seat {bound}; --operator requires an unbound human shell")
             event = close_seat(args.mail_root, args.seat_id, args.outcome, actor=actor,
-                               task_id=args.task_id, repo=args.repo, commits=args.commit, **fields)
+                               task_id=args.task_id, repo=args.repo, commits=args.commit,
+                               operator=args.operator, **fields)
         print("event_id: " + json.dumps(event["event_id"]) if event else "status: already closed")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:

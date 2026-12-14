@@ -5,6 +5,10 @@ One useful message and a correlated answer are enough for most handoffs.
 
 ## Keep ownership domain-specific
 
+For an active tracked task, the roster's task owner gives directions to the
+worker. Send proposed holds or changes in scope to that owner. Use
+`seat-task reassign TASK --to SEAT` to transfer task control.
+
 For example, a product owner and a technical lead coordinate through their own main agents:
 
 | Domain | Decision owner | Typical decisions |

@@ -18,6 +18,7 @@ import time
 import uuid
 
 REQUEST_TYPES = {"task", "question", "proposal", "escalation", "handoff", "review"}
+TASK_INSTRUCTIONS = {"task", "stop", "resume", "reassign", "hold"}
 LOCAL_IGNORES = ["*/tmp/*", "/.locks/", "/local.json", "*/bridge.log"]
 
 
@@ -35,6 +36,63 @@ def line(value):
 
 def roster(root):
     return json.loads((Path(root) / "roster.json").read_text())
+
+
+def single_task_id(entry):
+    value = entry.get("task_id")
+    if isinstance(value, list):
+        value = value[0] if len(value) == 1 else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def task_worker(data, task_id, *, include_closed=False):
+    workers = [(seat, entry) for seat, entry in data.get("agents", {}).items()
+               if single_task_id(entry) == task_id]
+    active = [(seat, entry) for seat, entry in workers if entry.get("status") != "closed"]
+    if active or not include_closed:
+        workers = active
+    if len(workers) > 1:
+        raise ValueError(f"task {task_id!r} has multiple matching seats")
+    return workers[0] if workers else (None, {})
+
+
+def task_dispatch(root, seat, task_id):
+    """Find the original dispatch in unread or acknowledged mail."""
+    if not task_id:
+        return {}
+    candidates = []
+    for box in ("new", "cur"):
+        for path in (Path(root) / valid_id(seat) / box).glob("*.md"):
+            if path.is_symlink():
+                continue
+            try:
+                h = headers(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if h.get("type") == "task" and h.get("task_id") == task_id and h.get("to") == seat:
+                candidates.append(h)
+    return min(candidates, key=lambda h: (h.get("sent", "").removesuffix("Z"), h.get("id", "")), default={})
+
+
+def task_owner(root, data, seat, entry, task_id):
+    owner = entry.get("owner") or task_dispatch(root, seat, task_id).get("from")
+    return owner if owner in data.get("agents", {}) else None
+
+
+def save_roster(root, data):
+    atomic_write(Path(root) / "roster.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def record_task_owner(root, seat):
+    with lock(root, "transport", wait=10), lock(root, "roster", wait=10):
+        data = roster(root)
+        entry = data.get("agents", {}).get(seat, {})
+        task_id = single_task_id(entry)
+        if task_id and "owner" not in entry:
+            owner = task_owner(root, data, seat, entry, task_id)
+            if owner:
+                entry["owner"] = owner
+                save_roster(root, data)
 
 
 def inbox(root, seat):
@@ -129,18 +187,31 @@ def message_key(path, h):
 
 
 def deliver(root, frm, to, subject, body, *, kind="info", metadata=None, message_id=None):
+    bound = os.environ.get("AGENTMAIL_SEAT")
+    if bound and bound != frm:
+        raise ValueError(f"session is bound to {bound}, not {frm}")
+    with lock(root, "transport", wait=10):
+        if kind == "task" and (task_id := (metadata or {}).get("task_id")):
+            data = roster(root)
+            entry = data.get("agents", {}).get(to, {})
+            assignment = entry if single_task_id(entry) == task_id else {}
+            owner = task_owner(root, data, to, assignment, task_id)
+            metadata = {**metadata, "owner": owner or frm}
+        return deliver_locked(root, frm, to, subject, body, kind=kind, metadata=metadata, message_id=message_id)
+
+
+def deliver_locked(root, frm, to, subject, body, *, kind="info", metadata=None, message_id=None):
+    """Write mail under the transport lock after the caller authorizes its sender."""
     root = Path(root).resolve()
     inbox(root, frm)
     target = inbox(root, to)
     line(subject)
     line(kind)
-    bound = os.environ.get("AGENTMAIL_SEAT")
-    if bound and bound != frm:
-        raise ValueError(f"session is bound to {bound}, not {frm}")
     mid = str(uuid.UUID(message_id)) if message_id else str(uuid.uuid4())
     now = datetime.now(timezone.utc)
+    precision = "microseconds" if kind == "task" else "seconds"
     h = {"id": mid, "from": frm, "to": to, "subject": subject, "type": kind,
-         "sent": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+         "sent": now.isoformat(timespec=precision).replace("+00:00", "Z")}
     if set(metadata or {}) & set(h):
         raise ValueError("metadata cannot replace core message headers")
     for key in metadata or {}:
@@ -150,32 +221,31 @@ def deliver(root, frm, to, subject, body, *, kind="info", metadata=None, message
     text = "---\n" + "".join(f"{k}: {json.dumps(line(v), ensure_ascii=False)}\n" for k, v in h.items()) + "---\n\n" + body.rstrip() + "\n"
     slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")[:40]
     name = f"{now.strftime('%Y-%m-%dT%H-%M-%SZ')}-{frm}-{slug}--{mid}.md"
-    with lock(root, "transport", wait=10):
-        for box in ("new", "cur"):
-            matches = mail_files(target / box, f"--{mid}.md")
-            if matches:
-                if matches[0].is_symlink():
-                    raise ValueError("message must not be a symlink")
-                old = matches[0].read_text()
-                prior = headers(old)
-                if any(prior.get(k) != v for k, v in h.items() if k != "sent") or old.split("\n---\n", 1)[1] != text.split("\n---\n", 1)[1]:
-                    raise ValueError(f"message id {mid} already has different contents")
-                return matches[0]
-        (target / "tmp").mkdir(exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=target / "tmp")
+    for box in ("new", "cur"):
+        matches = mail_files(target / box, f"--{mid}.md")
+        if matches:
+            if matches[0].is_symlink():
+                raise ValueError("message must not be a symlink")
+            old = matches[0].read_text()
+            prior = headers(old)
+            if any(prior.get(k) != v for k, v in h.items() if k != "sent") or old.split("\n---\n", 1)[1] != text.split("\n---\n", 1)[1]:
+                raise ValueError(f"message id {mid} already has different contents")
+            return matches[0]
+    (target / "tmp").mkdir(exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=target / "tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(tmp, target / "new" / name)  # atomic, refuses overwrite
+        directory_fd = os.open(target / "new", os.O_RDONLY)
         try:
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-            os.link(tmp, target / "new" / name)  # atomic, refuses overwrite
-            directory_fd = os.open(target / "new", os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            os.fsync(directory_fd)
         finally:
-            os.unlink(tmp)
+            os.close(directory_fd)
+    finally:
+        os.unlink(tmp)
     return target / "new" / name
 
 
@@ -282,7 +352,6 @@ def send_main():
     meta = {k: getattr(args, k) for k in ("thread", "in_reply_to", "supersedes", "project", "intent", "authority") if getattr(args, k)}
     task_id = args.task_id
     if task_id is None and args.type in {"task", "done", "review"}:
-        from fleet_events import single_task_id
         agents = roster(args.mail_root).get("agents", {})
         seats = (args.to, getattr(args, "from")) if args.type == "task" else (getattr(args, "from"), args.to)
         for seat in seats:
@@ -307,6 +376,42 @@ def send_main():
     print(f"delivered: {result}")
 
 
+def task_status(root, reader, data, path, h, text, *, check):
+    entry = data["agents"][reader]
+    task_id = h.get("task_id")
+    if not task_id and h.get("type") in TASK_INSTRUCTIONS:
+        task_id = single_task_id(entry)
+    if not isinstance(task_id, str) or not task_id:
+        return "", True
+    try:
+        worker, task_entry = task_worker(data, task_id, include_closed=True)
+    except ValueError:
+        return " — task owner ambiguous", True
+    if not worker:
+        return " — task owner unknown", True
+    owner = task_owner(root, data, worker, task_entry, task_id)
+    if not owner:
+        return " — task owner unknown", True
+    label = f" — task owner {owner}"
+    if worker == reader and h.get("task_control") and h.get("id") != task_entry.get("task_control_id"):
+        return label + " — superseded task control", False
+    if h.get("from") == owner:
+        return label, True
+    label += " — advice for the owner"
+    if check or worker != reader or h.get("type") not in TASK_INSTRUCTIONS:
+        return label, True
+    bound = os.environ.get("AGENTMAIL_SEAT")
+    if bound and bound != reader:
+        raise ValueError(f"session is bound to {bound}, not {reader}")
+    original_id = message_key(path, h)
+    route_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"iac:route:{reader}:{owner}:{original_id}"))
+    deliver_locked(root, reader, owner, "routed to owner",
+                   f"Instruction received by {reader} for {task_id}:\n\n{text}",
+                   metadata={"task_id": task_id, "in_reply_to": original_id,
+                             "expects_reply": "false", "ack": "none"}, message_id=route_id)
+    return label + " — routed to owner", False
+
+
 def read_main(check=False):
     p = parser("mail-check" if check else "mail-read")
     p.add_argument("seat")
@@ -320,13 +425,17 @@ def read_main(check=False):
         for path in mail_files(target / "new"):
             if path.is_symlink():
                 raise ValueError("message must not be a symlink")
-            with lock(args.mail_root, "transport"):
+            with lock(args.mail_root, "transport", wait=10):
                 text = path.read_text()
-            h = headers(text)
+                h = headers(text)
+                label, show_body = task_status(args.mail_root, args.seat, roster(args.mail_root),
+                                               path, h, text, check=check)
             if args.headers:
-                print(f"{path.name} — {h.get('from')}: {h.get('subject')}")
+                print(f"{path.name} — {h.get('from')}: {h.get('subject')}{label}")
+            elif show_body:
+                print(f"═══ {path.name} ═══{label}\n{text}")
             else:
-                print(f"═══ {path.name} ═══\n{text}")
+                print(f"═══ {path.name} ═══{label}")
             sys.stdout.flush()
             if not check:
                 acknowledge(args.mail_root, path)
