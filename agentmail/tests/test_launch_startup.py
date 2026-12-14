@@ -106,6 +106,7 @@ class LaunchStartupTests(unittest.TestCase):
     def test_ready_composers_need_no_input(self):
         for pane in (TITLED, WARNING, TITLELESS, TITLED.rstrip() + "      ⚠ 2 warnings · f2 to view",
                      WARNING.replace("← for agents", "? for shortcuts"),
+                     TITLED.replace("GPT-6.1-Sol medium", "GPT-6.1 Terra low"),
                      "• Working (2s • esc to interrupt)\n" + WARNING):
             with self.subTest(pane=pane):
                 self.assertTrue(self.replay(pane))

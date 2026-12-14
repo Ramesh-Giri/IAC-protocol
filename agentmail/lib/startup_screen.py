@@ -5,7 +5,7 @@ import re
 
 # A complete 0.177 composer is sufficient evidence on its own. Never paste
 # another copy of the argv prompt into a seat that may already have finished.
-_CODEX_MODEL = (r"GPT-\d+(?:\.\d+)*(?:-[A-Za-z0-9]+)* (?:low|medium|high|xhigh|max)(?: fast)? · "
+_CODEX_MODEL = (r"GPT-\d+(?:\.\d+)*(?:[- ][A-Za-z0-9]+)* (?:low|medium|high|xhigh|max)(?: fast)? · "
                 r"(?:~|/)[^·]*(?: · (?P<title>.+))?")
 _CODEX_WARNINGS = r"(?:\s+⚠ [1-9]\d* warnings? · f2 to view)?"
 _STARTUP_BLOCKER = re.compile(

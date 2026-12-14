@@ -65,7 +65,7 @@ def probe(session: str, binary: str, command: str, boot_wait: int, read_wait: in
         lines = [line.strip() for line in pane.splitlines() if line.strip()]
         # The slash completion menu can replace the footer while the command is editable.
         composer = next((line for line in reversed(lines) if line.startswith(("❯", "›"))), "")
-        if startup_blocked(lines) or composer.lstrip("❯› ") != command:
+        if startup_blocked(lines) or composer.lstrip("❯›").strip() != command:
             return ""
         tmux("send-keys", "-t", target, "Enter")
         time.sleep(read_wait)
