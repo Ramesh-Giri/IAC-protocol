@@ -64,7 +64,7 @@ if sys.argv[1:2] == ['display-message']:
             (root / "agentmail/bin/agentmail-launch").symlink_to(BASE / "bin/agentmail-launch")
             mail = root / ".agent-mail"
             mail.mkdir()
-            for role, approval in (("parent", "on-request"), ("worker", "never")):
+            for role, approval in (("parent", "never"), ("worker", "never")):
                 seat = {"id": "fixture-main", "role": role, "runtime": "codex-cli",
                         "home": str(root), "model": "APPROVED MODEL", "effort": "medium",
                         "network": True, "add_dirs": [str(root / "extra")]}

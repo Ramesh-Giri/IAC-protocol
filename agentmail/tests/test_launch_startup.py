@@ -14,17 +14,17 @@ LAUNCH = Path(__file__).resolve().parents[1] / "bin" / "agentmail-launch"
 # Codex 0.177.x screen tails with fixture directory and task title.
 TITLED = """› Ask Codex to do anything
 
-  GPT-6.1-Sol medium · ~/Work/Aureus · Check the project
+  GPT-6.1-Sol medium · ~/Work/project · Check the project
   ← for agents · ? for shortcuts
 """
 WARNING = """› Ask Codex to do anything
 
-  GPT-6-Luna medium · ~/Work/Aureus
+  GPT-6-Luna medium · ~/Work/project
   ← for agents ⚠ 1 warning · f2 to view
 """
 TITLELESS = """›
 
-  GPT-6.1-Sol medium · ~/Work/Aureus
+  GPT-6.1-Sol medium · ~/Work/project
   ← for agents · ? for shortcuts
 """
 TRUST = """Folder access
