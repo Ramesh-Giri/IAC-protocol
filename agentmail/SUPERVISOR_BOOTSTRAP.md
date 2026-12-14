@@ -22,11 +22,11 @@ Select an installed, approved model explicitly and store its ID in the private `
 
 ```sh
 cd "$IAC_ROOT"
-codex --sandbox workspace-write --ask-for-approval on-request --model "$IAC_MAIN_MODEL" \
+codex --sandbox workspace-write --ask-for-approval never --model "$IAC_MAIN_MODEL" \
   "You are $IAC_MAIN_SEAT, the incoming supervisor. Read the local main instructions and latest conversation-context handoff. Complete agentmail/SUPERVISOR_BOOTSTRAP.md capability checks before accepting inbox ownership or claiming a visible fleet is running."
 ```
 
-On-request enables a supported approval path; it does not grant host control or override managed policy.
+The supervisor never stops for approval prompts (owner decision, 2026-12-14): commands its sandbox blocks fail and are reported instead. This does not grant host control or override managed policy.
 If effective policy remains restrictive, report that mismatch and keep takeover explicitly incomplete.
 The tracked main-seat wrappers read local settings and preview the roster launcher by default.
 Review the plan and effective supervisor permissions before using `--apply`.

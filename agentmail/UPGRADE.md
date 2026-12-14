@@ -73,7 +73,7 @@ means at least one request failed or could not be processed in that pass.
 The command must read stdin and put only the final answer on stdout. Configure
 its sandbox yourself; council commands should be read-only. A successful
 process exit is not proof of correct work. Verify task results separately.
-The interactive launcher keeps Codex in workspace-write/on-request mode;
+The interactive launcher keeps Codex in workspace-write mode and never asks for approval (sandbox-blocked commands fail and are reported);
 Claude uses normal permissions by default. Codex flags follow the
 [official CLI reference](https://developers.openai.com/codex/cli/reference/).
 Permission bypass is explicit,

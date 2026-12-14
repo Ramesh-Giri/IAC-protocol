@@ -732,7 +732,9 @@ def build_command(seat: dict, mail_root: str) -> str:
             raise ValueError("Codex keeps its sandbox; use normal permissions for this seat")
         # The interactive supervisor retains approvals; unattended workers never prompt.
         # Both profiles retain the sandbox and remain subject to host policy.
-        approval = "on-request" if parent else "never"
+        # Owner decision (2026-12-14): the overseer must never block on an approval prompt while he is away;
+        # sandbox-blocked commands fail and get reported instead. Sandbox and rules still apply.
+        approval = "never"
         parts = ["codex", "--sandbox", "workspace-write", "--ask-for-approval", approval,
                  "--add-dir", mail_root]
         # Unattended workers use shell mail polling and do not drive the operator's desktop.
