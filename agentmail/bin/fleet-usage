@@ -93,6 +93,8 @@ def main() -> int:
         print("  claude not installed")
     else:
         out = probe(args.session, claude, "/usage", 20, 14)
+        if _pct_left(out.splitlines(), "claude") is None:  # slow render under load: one slower retry
+            out = probe(args.session, claude, "/usage", 35, 20)
         rows = [l.strip() for l in out.splitlines()
                 if re.search(r"\d+%\s*used|Resets|weekly limit|Current (week|session)", l)]
         print("\n".join("  " + r for r in rows) if rows
@@ -108,6 +110,8 @@ def main() -> int:
         if not codex:
             print("  codex not installed"); continue
         out = probe(args.session, f"CODEX_HOME={home} {codex}", "/status", 22, 12)
+        if _pct_left(out.splitlines(), "codex") is None:  # slow render under load: one slower retry
+            out = probe(args.session, f"CODEX_HOME={home} {codex}", "/status", 40, 18)
         rows = [l.strip(" │") for l in out.splitlines()
                 if re.search(r"limit:|Account:|Model:", l)]
         print("\n".join("  " + r for r in rows) if rows
