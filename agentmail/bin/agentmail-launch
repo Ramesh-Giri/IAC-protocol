@@ -632,6 +632,9 @@ def _isolation_refusal(seat: dict) -> str | None:
             'or set "main_checkout": true in the roster for a seat that does not edit code')
 
 
+TASKPOLICY = "/usr/sbin/taskpolicy"
+
+
 def build_command(seat: dict, mail_root: str) -> str:
     """The shell one-liner for one seat. Nothing here is implicit: the model,
     the permission mode and the boot prompt are all visible in the command, so
@@ -741,6 +744,10 @@ def build_command(seat: dict, mail_root: str) -> str:
     runner = str(Path(__file__).resolve().with_name("agentmail-run"))
     site_args = ["--site", seat["_local_site"]] if seat.get("_local_site") else []
     parts = [sys.executable, runner, "--seat", sid, "-d", mail_root, *site_args, "--", *parts]
+    # Workers and every process they start run at utility QoS, so tests and builds yield to the
+    # owner's foreground apps on this shared Mac. The parent seat keeps normal priority.
+    if not parent and os.path.exists(TASKPOLICY):
+        parts = [TASKPOLICY, "-c", "utility", *parts]
     launch = " ".join(shlex.quote(p) for p in parts)
     return f"cd {shlex.quote(seat['home'])} && {launch}"
 

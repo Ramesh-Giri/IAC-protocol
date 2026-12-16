@@ -85,6 +85,13 @@ class LaunchGuardTests(unittest.TestCase):
         self.assertEqual(shlex.split(hook)[1:], [str(HOOK), "web", "-d", self.tmp.name])
         self.assertLess(parts.index("--settings"), len(parts) - 2)
 
+    def test_workers_run_at_utility_qos_and_the_parent_does_not(self):
+        with patch.dict(self.launch["build_command"].__globals__, {"TASKPOLICY": sys.executable}):
+            self.assertEqual(self.command("")[3:6], [sys.executable, "-c", "utility"])
+            self.assertNotIn("utility", self.command("", role="parent"))
+        with patch.dict(self.launch["build_command"].__globals__, {"TASKPOLICY": "/nonexistent/taskpolicy"}):
+            self.assertNotIn("utility", self.command(""))
+
 
 if __name__ == "__main__":
     unittest.main()
