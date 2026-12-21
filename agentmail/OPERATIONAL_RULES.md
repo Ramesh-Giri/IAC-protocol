@@ -655,3 +655,12 @@ When a worker stalls on a permission prompt the lead declines it and re-briefs t
 The lead resolves relaunches, retries, stale usage readings, cleanup and its own mistakes itself and reports outcomes.
 Only Layer-3 items, genuine product or design decisions and permissions only the owner can grant go to the owner, batched in one short message.
 A bridge, launcher or remote-control feature is deployed only after a live smoke on the real host passes (offline tests are not enough).
+
+## 74. Look at the source the owner names before saying "not found"
+
+When the owner says a file or message was sent through a chat, bot or service, check that service's live store first, never an old local copy or cache.
+Before searching, confirm that the copy being searched is the one in use: its last message date must be recent.
+Try likely spellings, and search by file type and date as well as by name.
+Do not report "not found" until the live source was checked; if it cannot be reached, say exactly that and name the one step needed.
+Do not send the owner hunting for something they already sent, and do not ask them to repeat the same access fix.
+Each installation records where its live chat files are, and how to reach them, in its private instructions.
