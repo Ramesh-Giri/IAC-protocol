@@ -63,22 +63,24 @@ class TreeSweep(unittest.TestCase):
 
     def run_sweep(self, **kw):
         kw.setdefault("busy", set())
+        kw.setdefault("closed", {"worker"})
         return {Path(e["path"]).parent.name: (st, n) for e, st, n in ts.sweep([self.repo / ".treehouse"], **kw)}
 
     def test_statuses(self):
         clean, dirty, unpushed, secret, busy, owned = (
             self.tree("clean"), self.tree("dirty"), self.tree("unpushed", push=False),
             self.tree("secret"), self.tree("busy"), self.tree("owned", holder="open-seat"))
+
         (dirty / "x.txt").write_text("x")
         (secret / ".gitignore").write_text(".env\n")
         self.git(secret, "add", ".gitignore")
         self.git(secret, "commit", "-q", "-m", "ignore")
         self.git(secret, "push", "-q", "origin", "br-secret")
         (secret / ".env").write_text("KEY=1")
-        out = self.run_sweep(busy={str(busy / "sub")}, active={"open-seat"})
+        out = self.run_sweep(busy={str(busy / "sub")})
         self.assertEqual({k: v[0] for k, v in out.items()},
                          {"clean": "removable", "dirty": "dirty", "unpushed": "dirty",
-                          "secret": "dirty", "busy": "in use", "owned": "in use"})
+                          "secret": "dirty", "busy": "in use", "owned": "kept"})
         self.assertTrue(clean.is_dir())  # dry run removes nothing
 
     def test_merged_into_base_counts_without_a_remote_branch(self):
@@ -98,17 +100,77 @@ class TreeSweep(unittest.TestCase):
         self.assertIn("return " + str(clean), (self.tmp / "treehouse.log").read_text())
         self.assertNotIn("--force", (self.tmp / "treehouse.log").read_text())
 
+    def ignore(self, tree, rule):
+        (tree / ".gitignore").write_text(rule + "\n")
+        self.git(tree, "add", ".gitignore")
+        self.git(tree, "commit", "-q", "-m", "ignore")
+        self.git(tree, "push", "-q", "origin", "HEAD")
+
+    def test_ignored_paths(self):
+        d, f, n, odd = (self.tree("igdir"), self.tree("igfile"), self.tree("nm"), self.tree("odd"))
+        self.ignore(d, "secrets/")
+        (d / "secrets").mkdir()
+        (d / "secrets" / "a.txt").write_text("x")
+        self.ignore(f, "local.properties")
+        (f / "local.properties").write_text("sdk=1")
+        self.ignore(n, "node_modules/")
+        (n / "node_modules").mkdir()
+        (n / "node_modules" / "p.js").write_text("x")
+        self.ignore(odd, "we*")
+        (odd / "we ird\n\"name'.txt").write_text("x")
+        out = {k: v[0] for k, v in self.run_sweep().items()}
+        self.assertEqual(out, {"igdir": "dirty", "igfile": "dirty", "nm": "removable", "odd": "dirty"})
+        self.run_sweep(apply=True)
+        self.assertFalse(n.exists())
+        self.assertTrue(d.exists() and f.exists() and odd.exists())
+
+    def test_holders_that_are_not_closed_workers_are_kept(self):
+        trees = {h: self.tree(h) for h in ("parent", "sibling", "ghost", "fresh", "nolease")}
+        self.rows[-1]["lease_holder"] = ""  # a tree with no lease
+        for name in ("parent", "sibling", "ghost", "fresh"):
+            self.rows[[r["name"] for r in self.rows].index(name)]["lease_holder"] = name
+        (self.pool / "treehouse-state.json").write_text(json.dumps({"worktrees": self.rows}))
+        agents = {"parent": {"role": "parent", "status": "closed"}, "sibling": {"role": "child"},
+                  "fresh": {"role": "child", "status": "active"}}
+        out = self.run_sweep(apply=True, closed=ts.closed_workers(agents))
+        self.assertEqual({k: v[0] for k, v in out.items()}, {k: "kept" for k in trees})
+        self.assertTrue(all(t.exists() for t in trees.values()))
+
+    def test_failed_worktree_remove_keeps_the_lease(self):
+        path = self.tree("clean")
+        (self.tmp / "bin" / "git").write_text(
+            '#!/bin/sh\ncase "$*" in *"worktree remove"*) echo nope >&2; exit 1;; esac\nexec /usr/bin/git "$@"\n')
+        (self.tmp / "bin" / "git").chmod(0o755)
+        out = self.run_sweep(apply=True)
+        self.assertEqual(out["clean"][0], "dirty")
+        self.assertIn("lease kept", out["clean"][1])
+        self.assertTrue(path.exists())
+        self.assertFalse((self.tmp / "treehouse.log").exists())
+
+    def test_symlinked_tree_and_home_pool_are_skipped(self):
+        real = self.tree("clean")
+        link = self.pool / "lnk"
+        os.symlink(real, link)
+        entry = {"path": str(link), "pool": str(self.pool), "lease_holder": "worker", "leased": True}
+        self.assertEqual(ts.classify(entry, closed={"worker"})[0], "kept")
+        entry = {"path": str(real), "pool": str(self.tmp / "home"), "lease_holder": "worker", "leased": True}
+        self.assertEqual(ts.classify(entry, closed={"worker"})[0], "kept")  # outside the pool and pool is $HOME
+        entry["pool"] = str(self.pool)
+        self.assertEqual(ts.classify(entry, closed={"worker"})[0], "removable")
+
     def test_non_git_directory_is_never_removed(self):
         plain = self.pool / "plain" / "repo"
         plain.mkdir(parents=True)
-        self.rows.append({"name": "plain", "path": str(plain), "leased": False})
+        self.rows.append({"name": "plain", "path": str(plain), "leased": False, "lease_holder": "worker"})
         (self.pool / "treehouse-state.json").write_text(json.dumps({"worktrees": self.rows}))
         self.assertEqual(self.run_sweep(apply=True)["plain"][0], "dirty")
         self.assertTrue(plain.is_dir())
 
     def test_cli_defaults_to_dry_run(self):
         path = self.tree("clean")
-        cmd = [sys.executable, str(BASE / "bin" / "tree-sweep"), "-d", str(self.tmp / "none"), "--repo", str(self.repo)]
+        (self.tmp / "m").mkdir()
+        (self.tmp / "m" / "roster.json").write_text(json.dumps({"agents": {"worker": {"role": "child", "status": "closed"}}}))
+        cmd = [sys.executable, str(BASE / "bin" / "tree-sweep"), "-d", str(self.tmp / "m"), "--repo", str(self.repo)]
         dry = subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=60)
         self.assertIn("removable", dry.stdout)
         self.assertTrue(path.is_dir())
@@ -116,7 +178,7 @@ class TreeSweep(unittest.TestCase):
         self.assertFalse(path.exists())
 
     def test_seat_close_releases_clean_tree_and_reports_dirty_one(self):
-        clean, dirty = self.tree("clean", holder="worker"), self.tree("dirty", holder="task-1")
+        clean, dirty, sibling = self.tree("clean", holder="worker"), self.tree("dirty", holder="worker"), self.tree("sib", holder="task-1")
         (dirty / "x.txt").write_text("x")
         mail = self.tmp / "mail"
         (mail).mkdir()
@@ -129,6 +191,7 @@ class TreeSweep(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(clean.exists())
         self.assertTrue(dirty.exists())
+        self.assertTrue(sibling.exists())  # held by the task id, not this seat
         event = json.loads((mail / "events.jsonl").read_text().splitlines()[-1])
         self.assertIn("dirty", event["worktrees"])
         self.assertIn("removed", event["worktrees"])

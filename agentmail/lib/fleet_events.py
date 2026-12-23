@@ -138,9 +138,10 @@ def release_worktrees(seat_id, task_id, outcome, data):
     import treesweep
     home = data["agents"][seat_id].get("home")
     roots = [Path(home) / ".treehouse"] if home else []
-    active = {s for s, v in data["agents"].items() if s != seat_id and v.get("status") != SeatStatus.CLOSED}
+    # This seat is closing, so it counts as closed; only its own tree goes (not the task id, not siblings).
+    closed = treesweep.closed_workers({seat_id: dict(data["agents"][seat_id], status=SeatStatus.CLOSED.value)})
     try:
-        rows = treesweep.sweep(roots, apply=True, active=active, holders={seat_id, task_id},
+        rows = treesweep.sweep(roots, apply=True, closed=closed, holders={seat_id},
                                merged=outcome in (Outcome.MERGED, Outcome.MERGED_THEN_REWORKED))
     except (OSError, subprocess.SubprocessError) as exc:
         return [f"tree sweep failed: {exc}"]
