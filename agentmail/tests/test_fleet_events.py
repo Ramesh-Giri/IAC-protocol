@@ -37,7 +37,8 @@ class FleetEvents(unittest.TestCase):
         self.env = dict(os.environ)
         for key in ("AGENTMAIL_SEAT", "AGENTMAIL_SITE", "AGENTMAIL_DIR"):
             self.env.pop(key, None)
-        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+        self.env.update(HOME=str(self.root / "home"),  # never scan the real ~/.treehouse
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="IAC Test", GIT_AUTHOR_EMAIL="test@example.invalid",
                         GIT_COMMITTER_NAME="IAC Test", GIT_COMMITTER_EMAIL="test@example.invalid")
 

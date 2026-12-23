@@ -664,3 +664,8 @@ Try likely spellings, and search by file type and date as well as by name.
 Do not report "not found" until the live source was checked; if it cannot be reached, say exactly that and name the one step needed.
 Do not send the owner hunting for something they already sent, and do not ask them to repeat the same access fix.
 Each installation records where its live chat files are, and how to reach them, in its private instructions.
+
+## 75. A seat's worktree is removed when the seat closes after merge
+
+`seat-close` with outcome merged, not_integrated or abandoned removes the trees whose lease holder is exactly that seat id (not the task id, not a sibling), when the tree is clean, pushed or merged, and idle. Ignored files count as work, except the rebuildable ones (node_modules, build, .dart_tool, .gradle, Pods, dist, .next, __pycache__, target, .venv, coverage, .turbo, .cache); any other ignored file keeps the tree.
+`tree-sweep` (dry run; `--apply` removes) only removes trees held by a closed roster worker seat. Parents, leads, the overseer, unknown holders and trees with no lease are kept and listed. It re-checks each tree right before removal, runs `git worktree remove` first and `treehouse return` only if that worked, and skips symlinked trees and any pool at $HOME or /. It never uses `rm -rf` or `--force`, and never touches a tree a pane or process is using.

@@ -81,7 +81,7 @@ def make_event(event_type, task_id, seat_id, actor, **fields):
              "seat_id": valid_id(seat_id), "actor": text_value(actor)}
     allowed = {"repo", "commit", "branch", "verdict", "review_round", "related_commit",
                "replaced_by", "reason", "outcome", "runtime", "model", "effort",
-               "codex_home", "rules_revision", "commits", "previous_owner", "owner"}
+               "codex_home", "rules_revision", "commits", "previous_owner", "owner", "worktrees"}
     if set(fields) - allowed:
         raise ValueError("unknown event fields: " + ", ".join(sorted(set(fields) - allowed)))
     for key, value in fields.items():
@@ -133,6 +133,21 @@ def append_event(root, event_type, task_id, seat_id, actor, **fields):
     return event
 
 
+def release_worktrees(seat_id, task_id, outcome, data):
+    """Remove the closing seat's clean, pushed worktrees; report anything left behind."""
+    import treesweep
+    home = data["agents"][seat_id].get("home")
+    roots = [Path(home) / ".treehouse"] if home else []
+    # This seat is closing, so it counts as closed; only its own tree goes (not the task id, not siblings).
+    closed = treesweep.closed_workers({seat_id: dict(data["agents"][seat_id], status=SeatStatus.CLOSED.value)})
+    try:
+        rows = treesweep.sweep(roots, apply=True, closed=closed, holders={seat_id},
+                               merged=outcome in (Outcome.MERGED, Outcome.MERGED_THEN_REWORKED))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"tree sweep failed: {exc}"]
+    return [f"{e['path']} {status}" + (f" ({note})" if note else "") for e, status, note in rows]
+
+
 def close_seat(root, seat_id, outcome, reason, *, actor, task_id=None, operator=False,
                repo=None, commits=(), replaced_by=None, **fields):
     valid_id(seat_id)
@@ -181,6 +196,11 @@ def close_seat(root, seat_id, outcome, reason, *, actor, task_id=None, operator=
                     and entry.get("close_reason") == reason and entry.get("replaced_by") == replaced_by):
                 return None  # An identical close is a successful no-op.
             raise ValueError("seat is already closed; refusing to replace its outcome")
+        if outcome in (Outcome.MERGED, Outcome.MERGED_THEN_REWORKED, Outcome.NOT_INTEGRATED, Outcome.ABANDONED):
+            report = release_worktrees(seat_id, task_id, outcome, data)
+            if report:
+                event["worktrees"] = "; ".join(report)
+                print("worktrees: " + event["worktrees"])
         entry.update(status=enum_value(SeatStatus, SeatStatus.CLOSED), closed_at=event["time_utc"],
                      outcome=enum_value(Outcome, outcome), commits=verified, close_reason=reason,
                      close_event_id=event["event_id"])
@@ -282,7 +302,10 @@ def cli_main(command):
     p = Parser(prog=command, allow_abbrev=False,
                description="Record durable task evidence without stopping any processes.",
                epilog=("Example: fleet-event integrated --task-id fix-1 --seat worker --actor overseer -d MAIL\n"
-                       "Example: seat-close worker --outcome not_integrated --reason 'report delivered' -d MAIL"),
+                       "Example: seat-close worker --outcome not_integrated --reason 'report delivered' -d MAIL\n"
+                       "seat-close also removes the seat's worktree (lease holder = seat or task id) when its outcome is\n"
+                       "merged, not_integrated or abandoned and the tree is clean, pushed and idle; otherwise it keeps\n"
+                       "the tree and lists it in the closed event. Run tree-sweep for the rest."),
                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("-v", "-V", "--version", action="version", version="1.0.0")
     p.add_argument("-d", "--mail-root", default=os.environ.get("AGENTMAIL_DIR", ".agent-mail"))
