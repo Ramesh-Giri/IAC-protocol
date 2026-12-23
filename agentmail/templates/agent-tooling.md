@@ -101,3 +101,13 @@ to record real decisions) → `no-mistakes` to validate + open the PR →
 given task doesn't need — the point is the right tool at the right moment, not
 ceremony. (A ready-to-use skill encoding this, `iac-dev-workflow`, can be installed
 into an agent's skills directory.)
+
+## Apify (web scraping and data actors, via MCP)
+
+- What it is: Apify runs ready-made scrapers called "actors" (for example YouTube search and stats, and YouTube transcripts). The hosted MCP server is https://mcp.apify.com.
+- Connect: put an `.mcp.json` in the project folder:
+  `{"mcpServers":{"apify":{"type":"http","url":"https://mcp.apify.com","headers":{"Authorization":"Bearer ${APIFY_TOKEN}"}}}}`
+  Then load APIFY_TOKEN from that folder's `.env` (mode 600, gitignored) before starting the session.
+- The token is the owner's. Ask for it only with the secret-box tool, never in chat. Never commit it or put it in mail.
+- Without MCP, the REST API also works: https://api.apify.com/v2/ with an `Authorization: Bearer` header. Check the token with GET /v2/users/me.
+- Cost: every actor run uses Apify credit. The free plan has a small monthly credit. State the expected cost before any large run.
