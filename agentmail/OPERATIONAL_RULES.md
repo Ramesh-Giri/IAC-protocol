@@ -664,3 +664,8 @@ Try likely spellings, and search by file type and date as well as by name.
 Do not report "not found" until the live source was checked; if it cannot be reached, say exactly that and name the one step needed.
 Do not send the owner hunting for something they already sent, and do not ask them to repeat the same access fix.
 Each installation records where its live chat files are, and how to reach them, in its private instructions.
+
+## 75. A seat's worktree is removed when the seat closes after merge
+
+`seat-close` with outcome merged, not_integrated or abandoned removes the seat's treehouse worktree (lease holder = seat or task ID) when it is clean, pushed or merged, and idle; otherwise it keeps the tree and lists it in the closed event.
+Run `tree-sweep` at session start (dry run; `--apply` removes the removable ones). It never uses `rm -rf` or `--force`, and never touches a tree a pane or process is using.

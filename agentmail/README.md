@@ -100,12 +100,12 @@ A shared directory, used with **Maildir semantics**, gives you:
 │   ├── new/                 # unread mail — the ONLY thing watchers watch
 │   └── cur/                 # read mail (moving new/ → cur/ IS the ack)
 ├── archive/                 # resolved threads, one file per topic
-└── bin/                     # mail-send, mail-check, mail-read, mail-watch, fleet-event, seat-close, seat-task
+└── bin/                     # mail-send, mail-check, mail-read, mail-watch, fleet-event, seat-close, tree-sweep, seat-task
 ```
 
 Helpers accept `-d MAIL_ROOT` (or `AGENTMAIL_DIR`).
 `fleet-event <event-type> --task-id TASK --seat SEAT --actor ACTOR` appends one locked UTF-8 JSON event; add `--repo PATH --commit FULL_SHA --branch BRANCH` for integration evidence.
-`seat-close SEAT --outcome OUTCOME --reason TEXT` atomically records a terminal roster outcome and appends a closed event, without stopping processes.
+`seat-close SEAT --outcome OUTCOME --reason TEXT` atomically records a terminal roster outcome and appends a closed event, without stopping processes. It also removes the seat's clean, pushed worktree (rule 75); `tree-sweep [--apply]` lists or removes finished worktrees.
 Merged outcomes require verified `--repo PATH --commit FULL_SHA` (repeat `--commit`); superseded requires `--replaced-by TASK`.
 Actor defaults to `AGENTMAIL_SEAT`, with a `roster_owner` fallback for unowned legacy entries. Closure uses the roster task ID, with `--task-id` available for legacy entries.
 
