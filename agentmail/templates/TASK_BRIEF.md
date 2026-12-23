@@ -34,6 +34,9 @@ TOOLS
 HUMAN CHECKPOINT
   The one point where the operator or the overseer must look before the work goes further, or `none`.
 
+BUILD OUTPUTS
+  Web builds and APKs go into the seat's own worktree, never .agent-mail/attachments; remove them after use (rule 76).
+
 NOT THIS ROUND
   Adjacent work the seat will see and must leave alone. Name it so it is not re-discovered.
 

@@ -669,3 +669,9 @@ Each installation records where its live chat files are, and how to reach them, 
 
 `seat-close` with outcome merged, not_integrated or abandoned removes the trees whose lease holder is exactly that seat id (not the task id, not a sibling), when the tree is clean, pushed or merged, and idle. Ignored files count as work, except the rebuildable ones (node_modules, build, .dart_tool, .gradle, Pods, dist, .next, __pycache__, target, .venv, coverage, .turbo, .cache); any other ignored file keeps the tree.
 `tree-sweep` (dry run; `--apply` removes) only removes trees held by a closed roster worker seat. Parents, leads, the overseer, unknown holders and trees with no lease are kept and listed. It re-checks each tree right before removal, runs `git worktree remove` first and `treehouse return` only if that worked, and skips symlinked trees and any pool at $HOME or /. It never uses `rm -rf` or `--force`, and never touches a tree a pane or process is using.
+
+## 76. Build outputs stay in the seat's worktree and are removed after use
+
+Web builds, APKs and other build outputs go into the seat's own worktree, never into `.agent-mail/attachments`. Remove them after use.
+`residue-check` reports treehouse pools, trees of closed seats, attachments, testlane logs older than 14 days and the Trash size. Limits: pools over 30 GB, one tree over 15 GB and older than 3 days, attachments over 10 GB, Trash over 50 GB.
+`fleet-guard` runs `residue-check --apply --mail <overseer>` at start and every 6 hours (skipped while the 1-minute load is over 12). `--apply` only runs `tree-sweep --apply` and moves old testlane logs to `~/.Trash/agentmail-logs/`. It never deletes, never empties the Trash and never touches build outputs in attachments; those are listed for the owner. It mails at most once a day.

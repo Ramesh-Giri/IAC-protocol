@@ -15,6 +15,7 @@ Emits one line per problem:
     HIDDEN ...                       no terminal is attached, or it shows a window other than the seats window
     ORPHAN-WATCH <seat> pid=<n>      a mail-watch is alive for a seat whose agentmail-run is gone
     STRAY-PANE <pane> ...            a pane in the seats window that is neither a seat nor the holder
+    RESIDUE <text>                   residue-check found disk residue over a limit (runs at start, then every 6 hours)
 
 Site-specific defaults and original operating history live in ignored local/.
 Mail/root and main-seat identity come from flags, environment or the local roster.
@@ -72,6 +73,22 @@ PROMPTS = ("do you want to proceed", "yes, i trust", "trust this folder", "enter
 idle_since, last_emit, last_codex, seen = {}, {}, {}, set()
 last_sig, last_stuck, last_prompt, last_dialog = {}, {}, {}, 0.0
 last_hygiene = 0.0
+last_residue, residue_proc = 0.0, None
+RESIDUE_EVERY, RESIDUE_MAX_LOAD = 6 * 3600, 12
+
+def residue():
+    """Start residue-check --apply in the background every 6 hours (skipped while the 1-minute load is over 12); relay its limit lines."""
+    global last_residue, residue_proc
+    if residue_proc is not None and residue_proc.poll() is not None:
+        out = residue_proc.stdout.read()
+        residue_proc = None
+        lines = out.split("OVER LIMIT:", 1)[1].strip().splitlines() if "OVER LIMIT:" in out else []
+        for line in lines:
+            print(f"RESIDUE {line}", flush=True)
+    if residue_proc is None and time.time() - last_residue >= RESIDUE_EVERY and os.getloadavg()[0] <= RESIDUE_MAX_LOAD:
+        last_residue = time.time()
+        residue_proc = subprocess.Popen([str(Path(__file__).resolve().parent / "residue-check"), "--apply", "--mail", a.overseer, "-d", a.root],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 def hygiene():
     """Check the viewed window, unexpected panes and watchers without live runners."""
@@ -102,6 +119,7 @@ while True:
     if wins and now - last_dialog >= 300:
         print("MACOS-DIALOG CoreServicesUIAgent is up: a Gatekeeper/permission dialog may be blocking a seat (ask the operator to inspect it, then fix the cause)", flush=True)
         last_dialog = now
+    residue()
     if now - last_hygiene >= a.repeat * 60:
         hygiene()
         last_hygiene = now
